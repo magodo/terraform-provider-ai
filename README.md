@@ -1,0 +1,105 @@
+# terraform-provider-ai
+
+An AI-driven Terraform provider built on `terraform-plugin-framework` (Protocol v6). It exposes a single generic resource, `ai_resource`, and delegates validation, plan modification, refresh, and CRUD directly to a pre-installed agent CLI (starting with `pi`).
+
+## Provider Schema
+
+One provider alias defines one agent and one target operating context that applies to every resource using that alias:
+
+```hcl
+provider "ai" {
+  alias = "blobs"
+
+  agent {
+    driver = "pi"
+    model  = var.model # optional; otherwise uses the agent's default
+    # binary = "/custom/path/to/pi" # optional
+    # args   = ["--thinking", "low"] # optional extra CLI flags
+  }
+
+  settings = {
+    platform          = "Azure Blob Storage"
+    container         = "exports"
+    connection_string = azurerm_storage_account.data.primary_connection_string
+  }
+
+  # Optional extra guidance shared by every resource under this provider alias.
+  instructions = "Use the local az CLI with settings.connection_string."
+}
+```
+
+- **`agent` (required block)**: selects the pre-installed agent CLI (`driver = "pi"` in v1) and maps options like `model`, `binary`, and `args` directly to its CLI invocation (`pi --mode json --no-session`). Each operation runs in a fresh session with no cross-run session dependency.
+- **`settings` (optional dynamic)**: arbitrary provider context (platform, scope, auth, conventions, etc.) passed in the prompt to every resource operation.
+- **`instructions` (optional string)**: additional prompt instructions applied to every resource.
+
+## Resource Schema (`ai_resource`)
+
+```hcl
+resource "ai_resource" "docs" {
+  kind = "github/repository"
+  properties = {
+    name       = "docs"
+    visibility = "private"
+    has_issues = true
+  }
+}
+```
+
+- **`kind` (required string, `RequiresReplace`)**: platform-qualified object type.
+- **`properties` (required dynamic)**: desired values of the fields Terraform manages. Removing a key relinquishes ownership without resetting the remote setting.
+- **`id` (computed string)**: stable remote identifier recorded on create and reused for read/update/delete.
+- **`output` (computed dynamic)**: full state-safe remote API model observed by the agent, including unmanaged fields.
+
+Dynamic value conversion and managed-field masking use [`github.com/magodo/terraform-plugin-framework-helper`](https://github.com/magodo/terraform-plugin-framework-helper).
+
+## Protocol v6 Agent Contract
+
+Each resource lifecycle hook invokes the agent CLI directly with a JSON envelope following **Terraform Plugin Protocol v6** (`tfprotov6`) RPCs:
+
+| RPC Method | Request Fields | Expected JSON Response |
+| --- | --- | --- |
+| `PlanResourceChange` | `type_name`, `prior_state`, `proposed_new_state`, `config` | `{"requires_replace": [...], "diagnostics": [...]}` |
+| `ReadResource` | `type_name`, `current_state` | `{"new_state": {"id", "kind", "output"} \| null, "diagnostics": [...]}` |
+| `ApplyResourceChange` | `type_name`, `prior_state`, `planned_state`, `config` | `{"new_state": {"id", "kind", "output"} \| null, "diagnostics": [...]}` |
+
+- Structural checks run locally in `ValidateConfig`; semantic validation and replacement planning run in `PlanResourceChange`.
+
+- Unknown Terraform values are encoded as `null` in the request JSON and listed explicitly in `unknown_paths`.
+- Create, update, and delete all use `ApplyResourceChange` (`prior_state == null` for create, `planned_state == null` for delete, both non-null for in-place update).
+- The provider projects managed `properties` from `new_state.output` using a key-only ownership mask stored in resource private state (`jsonset.NullifyObject`), so unmanaged remote fields stay in `output` without causing perpetual diffs, while drift on managed fields is detected and reconciled.
+
+## Try It Locally
+
+1. Build the provider binary:
+   ```sh
+   go build -o ./bin/terraform-provider-ai .
+   ```
+2. Create a temporary Terraform CLI config with `dev_overrides`:
+   ```hcl
+   provider_installation {
+     dev_overrides {
+       "magodo/ai" = "/absolute/path/to/terraform-provider-ai/bin"
+     }
+     direct {}
+   }
+   ```
+3. Export `TF_CLI_CONFIG_FILE=/path/to/that/file`, then in [`examples/local-file/`](examples/local-file/main.tf) run:
+   ```sh
+   terraform plan -out=create.tfplan
+   terraform apply create.tfplan
+   ```
+
+## Observability (`TF_LOG`)
+
+The provider runs Pi with `--mode json` and streams its progress live via `tflog`:
+
+- `TF_LOG_PROVIDER=DEBUG terraform apply` — logs each RPC invocation, turn start, tool call (`tool`, `args`, `duration_ms`, `is_error`), assistant messages, retries, stderr lines, and RPC completion duration.
+- `TF_LOG_PROVIDER=TRACE terraform apply` — additionally logs the full prompt, tool output text, assistant thinking blocks, and extracted response JSON.
+
+## Tests
+
+```sh
+go test ./...                                     # unit tests
+TEST_REAL_PI=1 go test -count=1 ./internal/agent  # real `pi` CLI + local mock model server
+tests/lifecycle.sh                                # real `terraform` CLI end-to-end lifecycle test
+```

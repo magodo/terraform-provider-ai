@@ -1,0 +1,114 @@
+package provider
+
+import (
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/magodo/terraform-provider-ai/internal/protocol"
+)
+
+func TestUnknownSettingsBlocksContext(t *testing.T) {
+	unknownSettings := types.DynamicValue(types.ObjectValueMust(
+		map[string]attr.Type{"endpoint": types.StringType},
+		map[string]attr.Value{"endpoint": types.StringUnknown()},
+	))
+	agentObj := types.ObjectValueMust(
+		map[string]attr.Type{
+			"driver": types.StringType,
+			"model":  types.StringType,
+			"binary": types.StringType,
+			"args":   types.ListType{ElemType: types.StringType},
+		},
+		map[string]attr.Value{
+			"driver": types.StringValue("pi"),
+			"model":  types.StringNull(),
+			"binary": types.StringNull(),
+			"args":   types.ListNull(types.StringType),
+		},
+	)
+
+	cfg := &providerConfig{
+		model: providerModel{
+			Agent:        agentObj,
+			Settings:     unknownSettings,
+			Instructions: types.StringNull(),
+		},
+	}
+
+	if cfg.contextKnown() {
+		t.Fatal("expected contextKnown() == false when settings contain unknown values")
+	}
+	if _, err := cfg.buildPromptContext(); err == nil {
+		t.Fatal("expected error when settings contain unknown values")
+	}
+}
+
+func TestParseResourceStateValidation(t *testing.T) {
+	tests := []struct {
+		name         string
+		raw          string
+		expectedKind string
+		expectedID   string
+		wantErr      bool
+	}{
+		{
+			name:         "valid create state",
+			raw:          `{"id":"obj/1","kind":"demo/doc","output":{"name":"a"}}`,
+			expectedKind: "demo/doc",
+			expectedID:   "",
+			wantErr:      false,
+		},
+		{
+			name:         "empty id rejected",
+			raw:          `{"id":"   ","kind":"demo/doc","output":{}}`,
+			expectedKind: "demo/doc",
+			expectedID:   "",
+			wantErr:      true,
+		},
+		{
+			name:         "id switch rejected on read/update",
+			raw:          `{"id":"obj/2","kind":"demo/doc","output":{}}`,
+			expectedKind: "demo/doc",
+			expectedID:   "obj/1",
+			wantErr:      true,
+		},
+		{
+			name:         "kind mismatch rejected",
+			raw:          `{"id":"obj/1","kind":"demo/other","output":{}}`,
+			expectedKind: "demo/doc",
+			expectedID:   "obj/1",
+			wantErr:      true,
+		},
+		{
+			name:         "non-object output rejected",
+			raw:          `{"id":"obj/1","kind":"demo/doc","output":[1,2]}`,
+			expectedKind: "demo/doc",
+			expectedID:   "obj/1",
+			wantErr:      true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseResourceState([]byte(tt.raw), tt.expectedKind, tt.expectedID)
+			if tt.wantErr && err == nil {
+				t.Fatalf("expected error for %s", tt.raw)
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestInvokeRPCWithoutConfiguredProvider(t *testing.T) {
+	r := &aiResource{}
+	var diags diag.Diagnostics
+	var out protocol.ReadResourceResponse
+	r.invokeRPC(t.Context(), protocol.MethodReadResource, protocol.ReadResourceRequest{}, nil, &out, &diags)
+	if !diags.HasError() {
+		t.Fatal("expected error diagnostic when provider is not configured")
+	}
+}

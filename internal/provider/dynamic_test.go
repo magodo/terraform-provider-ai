@@ -1,0 +1,115 @@
+package provider
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/magodo/terraform-plugin-framework-helper/dynamic"
+)
+
+func TestEncodeResourceValueWithUnknowns(t *testing.T) {
+	ctx := t.Context()
+	schemaType := aiResourceSchema().Type()
+	tfType := schemaType.TerraformType(ctx)
+
+	propsType := tftypes.Object{
+		AttributeTypes: map[string]tftypes.Type{
+			"name":     tftypes.String,
+			"endpoint": tftypes.String,
+			"nullable": tftypes.String,
+		},
+	}
+	raw := tftypes.NewValue(tfType, map[string]tftypes.Value{
+		"id":     tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+		"kind":   tftypes.NewValue(tftypes.String, "demo/item"),
+		"output": tftypes.NewValue(tftypes.DynamicPseudoType, tftypes.UnknownValue),
+		"properties": tftypes.NewValue(propsType, map[string]tftypes.Value{
+			"name":     tftypes.NewValue(tftypes.String, "docs"),
+			"endpoint": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+			"nullable": tftypes.NewValue(tftypes.String, nil),
+		}),
+	})
+
+	encoded, unknownPaths, err := encodeResourceValue(ctx, raw, schemaType)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantUnknown := []string{"id", "output", "properties.endpoint"}
+	if !slices.Equal(unknownPaths, wantUnknown) {
+		t.Fatalf("got unknownPaths %v, want %v", unknownPaths, wantUnknown)
+	}
+	if !strings.Contains(string(encoded), `"name":"docs"`) || !strings.Contains(string(encoded), `"endpoint":null`) {
+		t.Fatalf("unexpected encoded JSON: %s", encoded)
+	}
+}
+
+func TestManagedProjectionAndDrift(t *testing.T) {
+	ctx := t.Context()
+	const desiredJSON = `{"name":"docs","flags":{"managed":true,"visibility":"private"},"tags":["a"]}`
+
+	desired, err := dynamic.FromJSONImplied([]byte(desiredJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mask, err := buildManagedMask(desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(mask) != `{"flags":{"managed":null,"visibility":null},"name":null,"tags":null}` {
+		t.Fatalf("unexpected mask: %s", mask)
+	}
+
+	tests := []struct {
+		name        string
+		remoteJSON  string
+		wantManaged string
+		wantMatch   bool
+	}{
+		{
+			name:        "ignores server defaults and unowned fields",
+			remoteJSON:  `{"id":"r1","name":"docs","html_url":"https://example.test/docs","flags":{"managed":true,"visibility":"private","default_branch":"main"},"tags":["a"]}`,
+			wantManaged: `{"flags":{"managed":true,"visibility":"private"},"name":"docs","tags":["a"]}`,
+			wantMatch:   true,
+		},
+		{
+			name:        "detects managed field drift",
+			remoteJSON:  `{"name":"docs","flags":{"managed":true,"visibility":"public"},"tags":["a"]}`,
+			wantManaged: `{"flags":{"managed":true,"visibility":"public"},"name":"docs","tags":["a"]}`,
+			wantMatch:   false,
+		},
+		{
+			name:        "detects type drift and array length drift",
+			remoteJSON:  `{"name":"docs","flags":{"managed":"yes","visibility":"private"},"tags":["a","b"]}`,
+			wantManaged: `{"flags":{"managed":"yes","visibility":"private"},"name":"docs","tags":["a","b"]}`,
+			wantMatch:   false,
+		},
+		{
+			name:        "detects missing nested parent object",
+			remoteJSON:  `{"name":"docs","tags":["a"]}`,
+			wantManaged: `{"flags":null,"name":"docs","tags":["a"]}`,
+			wantMatch:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			managed, output, err := decodeObservation(ctx, desired, mask, []byte(tt.remoteJSON))
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotManagedJSON, err := dynamic.ToJSON(managed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(gotManagedJSON) != tt.wantManaged {
+				t.Fatalf("got managed %s, want %s", gotManagedJSON, tt.wantManaged)
+			}
+			if gotMatch := matchesObservedOutput(ctx, desired, output); gotMatch != tt.wantMatch {
+				t.Fatalf("matchesObservedOutput = %v, want %v", gotMatch, tt.wantMatch)
+			}
+		})
+	}
+}
