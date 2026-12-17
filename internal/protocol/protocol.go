@@ -158,15 +158,27 @@ type PlanResourceChangeResponse struct {
 	Diagnostics     []Diagnostic    `json:"diagnostics,omitempty"`
 }
 
+// FastPath carries optional deterministic execution templates learned by the
+// agent so subsequent operations can skip LLM invocations on the happy path.
+type FastPath struct {
+	// ReadCommand is a shell-free argv template referencing at least one
+	// instance placeholder ({{id}}, {{properties.<path>}}, or {{output.<path>}})
+	// and optional {{settings.<path>}} placeholders. On exit 0, stdout must be
+	// the full state-safe remote JSON object matching new_state.output.
+	ReadCommand []string `json:"read_command,omitempty"`
+}
+
 // ReadResourceResponse mirrors tfprotov6.ReadResourceResponse.
 type ReadResourceResponse struct {
 	NewState    json.RawMessage `json:"new_state"`
+	FastPath    *FastPath       `json:"fast_path,omitempty"`
 	Diagnostics []Diagnostic    `json:"diagnostics,omitempty"`
 }
 
 // ApplyResourceChangeResponse mirrors tfprotov6.ApplyResourceChangeResponse.
 type ApplyResourceChangeResponse struct {
 	NewState    json.RawMessage `json:"new_state"`
+	FastPath    *FastPath       `json:"fast_path,omitempty"`
 	Diagnostics []Diagnostic    `json:"diagnostics,omitempty"`
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -16,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/magodo/terraform-provider-ai/internal/agent"
 	"github.com/magodo/terraform-provider-ai/internal/protocol"
 )
@@ -215,6 +217,12 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		}
 	}
 
+	if r.tryFastPathRead(ctx, &state, mask) {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
+		return
+	}
+
 	schemaType := aiResourceSchema().Type()
 	curJSON, curUnknown, err := encodeResourceValue(ctx, req.State.Raw, schemaType)
 	if err != nil {
@@ -263,6 +271,64 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 	state.Output = fullOutput
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
+	r.cacheFastPath(ctx, state.Kind.ValueString(), agentResp.FastPath)
+}
+
+func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, mask json.RawMessage) bool {
+	if r.cfg == nil {
+		return false
+	}
+	pctx, err := r.cfg.buildPromptContext()
+	if err != nil {
+		return false
+	}
+	kind := state.Kind.ValueString()
+	cmdTemplate, ok := loadFastPathReadCommand(pctx, kind)
+	if !ok {
+		return false
+	}
+
+	start := time.Now()
+	outputJSON, err := runFastPathRead(ctx, cmdTemplate, buildFastPathVars(state, pctx))
+	if err != nil {
+		tflog.Debug(ctx, "Fast-path ReadResource fallback to agent", map[string]any{
+			"kind":        kind,
+			"command":     cmdTemplate,
+			"duration_ms": time.Since(start).Milliseconds(),
+			"reason":      err.Error(),
+		})
+		return false
+	}
+
+	managed, fullOutput, err := decodeObservation(ctx, state.Properties, mask, outputJSON)
+	if err != nil {
+		tflog.Debug(ctx, "Fast-path ReadResource decode failed; falling back to agent", map[string]any{
+			"kind":        kind,
+			"duration_ms": time.Since(start).Milliseconds(),
+			"reason":      err.Error(),
+		})
+		return false
+	}
+
+	state.Properties = managed
+	state.Output = fullOutput
+	tflog.Debug(ctx, "Fast-path ReadResource succeeded", map[string]any{
+		"kind":        kind,
+		"command":     cmdTemplate,
+		"duration_ms": time.Since(start).Milliseconds(),
+	})
+	return true
+}
+
+func (r *aiResource) cacheFastPath(ctx context.Context, kind string, fp *protocol.FastPath) {
+	if r.cfg == nil || fp == nil || len(fp.ReadCommand) == 0 {
+		return
+	}
+	pctx, err := r.cfg.buildPromptContext()
+	if err != nil {
+		return
+	}
+	saveFastPathReadCommand(ctx, pctx, kind, fp)
 }
 
 func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -313,6 +379,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &newState)...)
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
+	r.cacheFastPath(ctx, plan.Kind.ValueString(), agentResp.FastPath)
 
 	if !managed.Equal(plan.Properties) {
 		resp.Diagnostics.AddError(
@@ -381,6 +448,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
+	r.cacheFastPath(ctx, plan.Kind.ValueString(), agentResp.FastPath)
 
 	if !managed.Equal(plan.Properties) {
 		resp.Diagnostics.AddError(

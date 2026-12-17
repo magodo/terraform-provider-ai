@@ -89,6 +89,14 @@ Each resource lifecycle hook invokes the agent CLI directly with a JSON envelope
    terraform apply create.tfplan
    ```
 
+## Fast-Path Deterministic `ReadResource`
+
+When the agent succeeds on `Create`, `Update`, or `Read`, it may return an optional `fast_path.read_command` — a shell-free `argv` template referencing `{{id}}`, `{{properties.<key>}}`, `{{output.<key>}}`, and/or `{{settings.<key>}}` (for example `["az", "group", "show", "--name", "{{properties.name}}", "--subscription", "{{settings.subscription_id}}", "-o", "json"]`).
+
+- Cached locally per `(provider_context, kind)` under `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` (override with `TF_AI_CACHE_DIR=/path`, or disable with `TF_AI_CACHE_DIR=off`).
+- On subsequent `ReadResource` refreshes, the provider substitutes `{{id}}` directly into `argv` (no shell) and runs the command in ~0.2–0.3s.
+- Only exit `0` + a valid JSON object on stdout uses the fast path. **Any non-zero exit (including 404s, expired auth, or CLI errors) or invalid JSON falls back to the agent** to verify absence or self-heal.
+
 ## Observability (`TF_LOG`)
 
 The provider runs Pi with `--mode json` and streams its progress live via `tflog`:
