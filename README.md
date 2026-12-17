@@ -36,7 +36,8 @@ provider "ai" {
 
 ```hcl
 resource "ai_resource" "docs" {
-  kind = "github/repository"
+  parent_id = "acme"
+  kind      = "github/repository"
   properties = {
     name       = "docs"
     visibility = "private"
@@ -45,6 +46,7 @@ resource "ai_resource" "docs" {
 }
 ```
 
+- **`parent_id` (required string, `RequiresReplace`)**: identifier of the parent scope or container for this object (e.g. an Azure subscription/resource group ID or GitHub org).
 - **`kind` (required string, `RequiresReplace`)**: platform-qualified object type.
 - **`properties` (required dynamic)**: desired values of the fields Terraform manages. Removing a key relinquishes ownership without resetting the remote setting.
 - **`id` (computed string)**: stable remote identifier recorded on create and reused for read/update/delete.
@@ -91,7 +93,7 @@ Each resource lifecycle hook invokes the agent CLI directly with a JSON envelope
 
 ## Fast-Path Deterministic `ReadResource`
 
-When the agent succeeds on `Create`, `Update`, or `Read`, it may return an optional `fast_path.read_command` — a shell-free `argv` template referencing `{{id}}`, `{{properties.<key>}}`, `{{output.<key>}}`, and/or `{{settings.<key>}}` (for example `["az", "group", "show", "--name", "{{properties.name}}", "--subscription", "{{settings.subscription_id}}", "-o", "json"]`).
+When the agent succeeds on `Create`, `Update`, or `Read`, it may return an optional `fast_path.read_command` — a shell-free `argv` template referencing `{{id}}`, `{{parent_id}}`, `{{properties.<key>}}`, `{{output.<key>}}`, and/or `{{settings.<key>}}` (for example `["az", "group", "show", "--name", "{{properties.name}}", "--subscription", "{{settings.subscription_id}}", "-o", "json"]`).
 
 - Cached locally per `(provider_context, kind)` under `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` (override with `TF_AI_CACHE_DIR=/path`, or disable with `TF_AI_CACHE_DIR=off`).
 - On subsequent `ReadResource` refreshes, the provider substitutes `{{id}}` directly into `argv` (no shell) and runs the command in ~0.2–0.3s.

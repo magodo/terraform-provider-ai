@@ -47,52 +47,74 @@ func TestUnknownSettingsBlocksContext(t *testing.T) {
 
 func TestParseResourceStateValidation(t *testing.T) {
 	tests := []struct {
-		name         string
-		raw          string
-		expectedKind string
-		expectedID   string
-		wantErr      bool
+		name             string
+		raw              string
+		expectedKind     string
+		expectedParentID string
+		expectedID       string
+		wantErr          bool
 	}{
 		{
-			name:         "valid create state",
-			raw:          `{"id":"obj/1","kind":"demo/doc","output":{"name":"a"}}`,
-			expectedKind: "demo/doc",
-			expectedID:   "",
-			wantErr:      false,
+			name:             "valid create state",
+			raw:              `{"id":"obj/1","kind":"demo/doc","output":{"name":"a"}}`,
+			expectedKind:     "demo/doc",
+			expectedParentID: "parent/1",
+			expectedID:       "",
+			wantErr:          false,
 		},
 		{
-			name:         "empty id rejected",
-			raw:          `{"id":"   ","kind":"demo/doc","output":{}}`,
-			expectedKind: "demo/doc",
-			expectedID:   "",
-			wantErr:      true,
+			name:             "valid state with matching parent_id",
+			raw:              `{"id":"obj/1","parent_id":"parent/1","kind":"demo/doc","output":{"name":"a"}}`,
+			expectedKind:     "demo/doc",
+			expectedParentID: "parent/1",
+			expectedID:       "obj/1",
+			wantErr:          false,
 		},
 		{
-			name:         "id switch rejected on read/update",
-			raw:          `{"id":"obj/2","kind":"demo/doc","output":{}}`,
-			expectedKind: "demo/doc",
-			expectedID:   "obj/1",
-			wantErr:      true,
+			name:             "parent_id mismatch rejected",
+			raw:              `{"id":"obj/1","parent_id":"parent/2","kind":"demo/doc","output":{"name":"a"}}`,
+			expectedKind:     "demo/doc",
+			expectedParentID: "parent/1",
+			expectedID:       "obj/1",
+			wantErr:          true,
 		},
 		{
-			name:         "kind mismatch rejected",
-			raw:          `{"id":"obj/1","kind":"demo/other","output":{}}`,
-			expectedKind: "demo/doc",
-			expectedID:   "obj/1",
-			wantErr:      true,
+			name:             "empty id rejected",
+			raw:              `{"id":"   ","kind":"demo/doc","output":{}}`,
+			expectedKind:     "demo/doc",
+			expectedParentID: "parent/1",
+			expectedID:       "",
+			wantErr:          true,
 		},
 		{
-			name:         "non-object output rejected",
-			raw:          `{"id":"obj/1","kind":"demo/doc","output":[1,2]}`,
-			expectedKind: "demo/doc",
-			expectedID:   "obj/1",
-			wantErr:      true,
+			name:             "id switch rejected on read/update",
+			raw:              `{"id":"obj/2","kind":"demo/doc","output":{}}`,
+			expectedKind:     "demo/doc",
+			expectedParentID: "parent/1",
+			expectedID:       "obj/1",
+			wantErr:          true,
+		},
+		{
+			name:             "kind mismatch rejected",
+			raw:              `{"id":"obj/1","kind":"demo/other","output":{}}`,
+			expectedKind:     "demo/doc",
+			expectedParentID: "parent/1",
+			expectedID:       "obj/1",
+			wantErr:          true,
+		},
+		{
+			name:             "non-object output rejected",
+			raw:              `{"id":"obj/1","kind":"demo/doc","output":[1,2]}`,
+			expectedKind:     "demo/doc",
+			expectedParentID: "parent/1",
+			expectedID:       "obj/1",
+			wantErr:          true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := parseResourceState([]byte(tt.raw), tt.expectedKind, tt.expectedID)
+			_, err := parseResourceState([]byte(tt.raw), tt.expectedKind, tt.expectedParentID, tt.expectedID)
 			if tt.wantErr && err == nil {
 				t.Fatalf("expected error for %s", tt.raw)
 			}

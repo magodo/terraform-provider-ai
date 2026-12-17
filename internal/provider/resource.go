@@ -44,6 +44,7 @@ type aiResource struct {
 
 type resourceModel struct {
 	ID         types.String  `tfsdk:"id"`
+	ParentID   types.String  `tfsdk:"parent_id"`
 	Kind       types.String  `tfsdk:"kind"`
 	Properties types.Dynamic `tfsdk:"properties"`
 	Output     types.Dynamic `tfsdk:"output"`
@@ -58,6 +59,13 @@ func aiResourceSchema() schema.Schema {
 				Description: "Stable remote identifier of this object.",
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.UseStateForUnknown(),
+				},
+			},
+			"parent_id": schema.StringAttribute{
+				Required:    true,
+				Description: "Identifier of the parent scope or container for this object.",
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplace(),
 				},
 			},
 			"kind": schema.StringAttribute{
@@ -125,11 +133,11 @@ func (r *aiResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 			return
 		}
 		// Skip agent call on no-op plans.
-		if prior.Kind.Equal(plan.Kind) && prior.Properties.Equal(plan.Properties) {
+		if prior.Kind.Equal(plan.Kind) && prior.ParentID.Equal(plan.ParentID) && prior.Properties.Equal(plan.Properties) {
 			return
 		}
 		// Pure ownership relinquishment (removed keys, remaining fields already match observed output).
-		if prior.Kind.Equal(plan.Kind) && matchesObservedOutput(ctx, plan.Properties, prior.Output) {
+		if prior.Kind.Equal(plan.Kind) && prior.ParentID.Equal(plan.ParentID) && matchesObservedOutput(ctx, plan.Properties, prior.Output) {
 			return
 		}
 	}
@@ -181,7 +189,7 @@ func (r *aiResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 		if len(attrPath) == 0 {
 			continue
 		}
-		if attrPath[0] != "properties" && attrPath[0] != "kind" {
+		if attrPath[0] != "properties" && attrPath[0] != "kind" && attrPath[0] != "parent_id" {
 			resp.Diagnostics.AddError(
 				"Invalid replacement path from agent",
 				fmt.Sprintf("Agent requested replacement on unsupported attribute %q.", attrPath[0]),
@@ -255,7 +263,7 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		return
 	}
 
-	rs, err := parseResourceState(agentResp.NewState, state.Kind.ValueString(), state.ID.ValueString())
+	rs, err := parseResourceState(agentResp.NewState, state.Kind.ValueString(), state.ParentID.ValueString(), state.ID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ReadResource response", err.Error())
 		return
@@ -349,7 +357,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		return
 	}
 
-	rs, err := parseResourceState(agentResp.NewState, plan.Kind.ValueString(), "")
+	rs, err := parseResourceState(agentResp.NewState, plan.Kind.ValueString(), plan.ParentID.ValueString(), "")
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ApplyResourceChange response", err.Error())
 		return
@@ -361,6 +369,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		// does not create a duplicate remote object.
 		partial := resourceModel{
 			ID:         types.StringValue(rs.ID),
+			ParentID:   plan.ParentID,
 			Kind:       plan.Kind,
 			Properties: plan.Properties,
 			Output:     types.DynamicNull(),
@@ -373,6 +382,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 
 	newState := resourceModel{
 		ID:         types.StringValue(rs.ID),
+		ParentID:   plan.ParentID,
 		Kind:       plan.Kind,
 		Properties: managed,
 		Output:     fullOutput,
@@ -414,6 +424,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 	if matchesObservedOutput(ctx, plan.Properties, prior.Output) {
 		updated := resourceModel{
 			ID:         prior.ID,
+			ParentID:   plan.ParentID,
 			Kind:       plan.Kind,
 			Properties: plan.Properties,
 			Output:     prior.Output,
@@ -428,7 +439,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		return
 	}
 
-	rs, err := parseResourceState(agentResp.NewState, plan.Kind.ValueString(), prior.ID.ValueString())
+	rs, err := parseResourceState(agentResp.NewState, plan.Kind.ValueString(), plan.ParentID.ValueString(), prior.ID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ApplyResourceChange response", err.Error())
 		return
@@ -442,6 +453,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 
 	updated := resourceModel{
 		ID:         types.StringValue(rs.ID),
+		ParentID:   plan.ParentID,
 		Kind:       plan.Kind,
 		Properties: managed,
 		Output:     fullOutput,
@@ -569,7 +581,7 @@ func (r *aiResource) invokeRPC(
 	}
 }
 
-func parseResourceState(raw json.RawMessage, expectedKind, expectedID string) (protocol.ResourceState, error) {
+func parseResourceState(raw json.RawMessage, expectedKind, expectedParentID, expectedID string) (protocol.ResourceState, error) {
 	if !protocol.IsJSONObject(raw) {
 		return protocol.ResourceState{}, errors.New("new_state must be a JSON object with id, kind, and output")
 	}
@@ -588,6 +600,9 @@ func parseResourceState(raw json.RawMessage, expectedKind, expectedID string) (p
 	}
 	if rs.Kind != expectedKind {
 		return protocol.ResourceState{}, fmt.Errorf("new_state.kind %q does not match expected kind %q", rs.Kind, expectedKind)
+	}
+	if rs.ParentID != "" && rs.ParentID != expectedParentID {
+		return protocol.ResourceState{}, fmt.Errorf("new_state.parent_id %q does not match expected parent_id %q", rs.ParentID, expectedParentID)
 	}
 	if !protocol.IsJSONObject(rs.Output) {
 		return protocol.ResourceState{}, errors.New("new_state.output must be a JSON object")

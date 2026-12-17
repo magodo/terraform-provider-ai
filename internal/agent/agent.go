@@ -91,7 +91,7 @@ Read the live remote object identified by request.current_state.id using local t
 Return the full state-safe remote API object in new_state.output (including unmanaged fields). The provider projects managed properties from output.
 If and only if the remote object is confirmed to not exist (e.g. HTTP 404 / NotFound), return {"new_state": null, "diagnostics": []}.
 Never return new_state: null for authentication, network, or permission errors — return an ERROR diagnostic instead.
-Whenever a single direct shell-free command produces the exact JSON object for new_state.output on exit 0, include fast_path.read_command as an argv array (not bash/sh, no pipes/redirects) using placeholders {{id}}, {{properties.<key>}}, {{output.<key>}}, and/or {{settings.<key>}} (e.g. ["az", "group", "show", "--name", "{{properties.name}}", "--subscription", "{{settings.subscription_id}}", "-o", "json"] or ["az", "rest", "--method", "get", "--url", "https://management.azure.com{{id}}?api-version=2021-04-01"]).
+Whenever a single direct shell-free command produces the exact JSON object for new_state.output on exit 0, include fast_path.read_command as an argv array (not bash/sh, no pipes/redirects) using placeholders {{id}}, {{parent_id}}, {{properties.<key>}}, {{output.<key>}}, and/or {{settings.<key>}} (e.g. ["az", "group", "show", "--name", "{{properties.name}}", "--subscription", "{{settings.subscription_id}}", "-o", "json"] or ["az", "rest", "--method", "get", "--url", "https://management.azure.com{{id}}?api-version=2021-04-01"]).
 Response JSON schema:
 {"new_state": {"id": "<same id>", "kind": "<same kind>", "output": {...}}, "fast_path": {"read_command": ["<exe>", "..."]}, "diagnostics": []}`,
 
@@ -100,7 +100,7 @@ Execute the approved change using local tools, minimizing tool turns (e.g. use t
 - If request.prior_state is null and request.planned_state is non-null: CREATE the remote object with request.planned_state.properties, then read it back (or use the create output if complete) and return its stable remote id and full state-safe output. Do not overwrite an unrelated existing object.
 - If request.prior_state is non-null and request.planned_state is non-null: UPDATE the existing object (request.prior_state.id) in place by patching only the configured properties. Never replace/recreate it, and never reset fields omitted from planned_state.properties. Read it back and return the same id and full state-safe output.
 - If request.prior_state is non-null and request.planned_state is null: DELETE the existing object (request.prior_state.id), verify it is gone, and return {"new_state": null, "diagnostics": []}.
-For create/update, whenever a single direct shell-free command reads the resource and prints the exact JSON object for new_state.output on exit 0, include fast_path.read_command as an argv array (not bash/sh, no pipes/redirects) using placeholders {{id}}, {{properties.<key>}}, {{output.<key>}}, and/or {{settings.<key>}}.
+For create/update, whenever a single direct shell-free command reads the resource and prints the exact JSON object for new_state.output on exit 0, include fast_path.read_command as an argv array (not bash/sh, no pipes/redirects) using placeholders {{id}}, {{parent_id}}, {{properties.<key>}}, {{output.<key>}}, and/or {{settings.<key>}}.
 Response JSON schema:
 {"new_state": {"id": "<stable remote id>", "kind": "<kind>", "output": {...}} | null, "fast_path": {"read_command": ["<exe>", "..."]}, "diagnostics": []}`,
 }

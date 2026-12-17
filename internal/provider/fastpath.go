@@ -102,7 +102,7 @@ func validateReadCommand(cmd []string) error {
 			switch {
 			case name == "id", strings.HasPrefix(name, "properties."), strings.HasPrefix(name, "output."):
 				hasInstanceRef = true
-			case name == "kind", strings.HasPrefix(name, "settings."):
+			case name == "kind", name == "parent_id", strings.HasPrefix(name, "settings."):
 				// Allowed context placeholders, but not sufficient on their own.
 			default:
 				return fmt.Errorf("unsupported read_command placeholder %q", m[0])
@@ -197,6 +197,7 @@ func saveFastPathReadCommand(ctx context.Context, pctx protocol.ProviderContext,
 // fast-path read_command.
 type fastPathVars struct {
 	ID         string
+	ParentID   string
 	Kind       string
 	Properties json.RawMessage
 	Output     json.RawMessage
@@ -237,6 +238,11 @@ func lookupPlaceholder(name string, vars fastPathVars) (string, error) {
 			return "", errors.New("placeholder {{id}} is empty")
 		}
 		return vars.ID, nil
+	case name == "parent_id":
+		if vars.ParentID == "" {
+			return "", errors.New("placeholder {{parent_id}} is empty")
+		}
+		return vars.ParentID, nil
 	case name == "kind":
 		if vars.Kind == "" {
 			return "", errors.New("placeholder {{kind}} is empty")
@@ -328,6 +334,7 @@ func buildFastPathVars(state *resourceModel, pctx protocol.ProviderContext) fast
 	outJSON, _ := dynamic.ToJSON(state.Output)
 	return fastPathVars{
 		ID:         state.ID.ValueString(),
+		ParentID:   state.ParentID.ValueString(),
 		Kind:       state.Kind.ValueString(),
 		Properties: propsJSON,
 		Output:     outJSON,

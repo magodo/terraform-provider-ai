@@ -22,9 +22,10 @@ func TestEncodeResourceValueWithUnknowns(t *testing.T) {
 		},
 	}
 	raw := tftypes.NewValue(tfType, map[string]tftypes.Value{
-		"id":     tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
-		"kind":   tftypes.NewValue(tftypes.String, "demo/item"),
-		"output": tftypes.NewValue(tftypes.DynamicPseudoType, tftypes.UnknownValue),
+		"id":        tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+		"parent_id": tftypes.NewValue(tftypes.String, "/subscriptions/sub-1"),
+		"kind":      tftypes.NewValue(tftypes.String, "demo/item"),
+		"output":    tftypes.NewValue(tftypes.DynamicPseudoType, tftypes.UnknownValue),
 		"properties": tftypes.NewValue(propsType, map[string]tftypes.Value{
 			"name":     tftypes.NewValue(tftypes.String, "docs"),
 			"endpoint": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),

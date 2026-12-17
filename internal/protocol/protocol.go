@@ -185,6 +185,7 @@ type ApplyResourceChangeResponse struct {
 // ResourceState is the JSON representation of an ai_resource state object.
 type ResourceState struct {
 	ID         string          `json:"id"`
+	ParentID   string          `json:"parent_id,omitempty"`
 	Kind       string          `json:"kind"`
 	Properties json.RawMessage `json:"properties,omitempty"`
 	Output     json.RawMessage `json:"output"`

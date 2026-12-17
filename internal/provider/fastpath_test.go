@@ -17,6 +17,7 @@ func TestValidateReadCommand(t *testing.T) {
 	valid := [][]string{
 		{"az", "group", "show", "--name", "{{properties.name}}", "--subscription", "{{settings.subscription_id}}", "-o", "json"},
 		{"az", "rest", "--method", "get", "--url", "https://management.azure.com{{id}}?api-version=2021-04-01"},
+		{"gh", "api", "repos/{{parent_id}}/{{properties.name}}"},
 		{"cat", "{{id}}"},
 		{"gh", "api", "repositories/{{output.id}}"},
 	}
@@ -81,18 +82,19 @@ func TestFastPathCacheSaveLoadAndRun(t *testing.T) {
 		t.Fatalf("unexpected stdout JSON: %s", raw)
 	}
 
-	// Verify properties/settings placeholder resolution.
+	// Verify properties/settings/parent_id placeholder resolution.
 	resolved, err := resolveFastPathArgs(
-		[]string{"az", "group", "show", "--name", "{{properties.name}}", "--subscription", "{{settings.subscription_id}}", "-o", "json"},
+		[]string{"gh", "api", "repos/{{parent_id}}/{{properties.name}}", "--hostname", "{{settings.host}}"},
 		fastPathVars{
-			Properties: json.RawMessage(`{"name":"rg-ai-demo"}`),
-			Settings:   json.RawMessage(`{"subscription_id":"sub-123"}`),
+			ParentID:   "acme",
+			Properties: json.RawMessage(`{"name":"docs"}`),
+			Settings:   json.RawMessage(`{"host":"github.com"}`),
 		},
 	)
 	if err != nil {
 		t.Fatalf("resolveFastPathArgs failed: %v", err)
 	}
-	wantResolved := []string{"group", "show", "--name", "rg-ai-demo", "--subscription", "sub-123", "-o", "json"}
+	wantResolved := []string{"api", "repos/acme/docs", "--hostname", "github.com"}
 	if !slices.Equal(resolved, wantResolved) {
 		t.Fatalf("got %v, want %v", resolved, wantResolved)
 	}
