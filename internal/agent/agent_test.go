@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,25 +16,31 @@ import (
 	"github.com/magodo/terraform-provider-ai/internal/protocol"
 )
 
-func TestConfigCommand(t *testing.T) {
-	bin, args, err := (Config{
-		Driver: DriverPi,
-		Model:  "sonnet",
-		Args:   []string{"--thinking", "low"},
-	}).Command()
+func TestPrepareCommand(t *testing.T) {
+	bin, args, useStdin, err := (Config{
+		Path: "claude",
+		Args: []string{"-p", "--model", "sonnet"},
+	}).prepareCommand("hello prompt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bin != "pi" {
-		t.Fatalf("got bin %q, want pi", bin)
-	}
-	want := "--mode json --no-session --model sonnet --thinking low"
-	if got := strings.Join(args, " "); got != want {
-		t.Fatalf("got args %q, want %q", got, want)
+	if bin != "claude" || !useStdin || !slices.Equal(args, []string{"-p", "--model", "sonnet"}) {
+		t.Fatalf("unexpected result: bin=%q args=%v useStdin=%v", bin, args, useStdin)
 	}
 
-	if _, _, err := (Config{Driver: "unknown"}).Command(); err == nil {
-		t.Fatal("expected error for unsupported driver")
+	bin, args, useStdin, err = (Config{
+		Path: "copilot",
+		Args: []string{"-p", "{{prompt}}"},
+	}).prepareCommand("hello prompt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bin != "copilot" || useStdin || !slices.Equal(args, []string{"-p", "hello prompt"}) {
+		t.Fatalf("unexpected {{prompt}} substitution: bin=%q args=%v useStdin=%v", bin, args, useStdin)
+	}
+
+	if _, _, _, err := (Config{Path: "   "}).prepareCommand("x"); err == nil {
+		t.Fatal("expected error for empty path")
 	}
 }
 
@@ -90,7 +97,7 @@ func TestExtractJSONObject(t *testing.T) {
 	}
 }
 
-func TestInvokeErrorHandling(t *testing.T) {
+func TestInvoke(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("requires sh")
 	}
@@ -104,9 +111,35 @@ func TestInvokeErrorHandling(t *testing.T) {
 		},
 	}
 
+	t.Run("reads stdin prompt and returns json response", func(t *testing.T) {
+		script := writeFakeAgent(t, `cat >/dev/null; printf 'working...\n' >&2; printf '{"new_state":{"id":"1","kind":"demo","output":{"name":"rg"}},"diagnostics":[]}\n'`)
+		cfg := Config{Path: script}
+
+		var resp protocol.ReadResourceResponse
+		if err := Invoke(t.Context(), cfg, env, &resp); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !strings.Contains(string(resp.NewState), `"name":"rg"`) {
+			t.Fatalf("unexpected new_state: %s", resp.NewState)
+		}
+	})
+
+	t.Run("supports {{prompt}} arg placeholder", func(t *testing.T) {
+		script := writeFakeAgent(t, `case "$1" in *ReadResource*) printf '{"new_state":null,"diagnostics":[]}\n';; *) exit 2;; esac`)
+		cfg := Config{Path: script, Args: []string{"{{prompt}}"}}
+
+		var resp protocol.ReadResourceResponse
+		if err := Invoke(t.Context(), cfg, env, &resp); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !protocol.IsExplicitNull(resp.NewState) {
+			t.Fatalf("expected null new_state, got: %s", resp.NewState)
+		}
+	})
+
 	t.Run("includes stderr on non-zero exit", func(t *testing.T) {
 		script := writeFakeAgent(t, `printf 'cli failure details\n' >&2; exit 1`)
-		cfg := Config{Driver: DriverPi, Binary: script}
+		cfg := Config{Path: script}
 
 		var resp protocol.ReadResourceResponse
 		err := Invoke(t.Context(), cfg, env, &resp)
@@ -119,45 +152,12 @@ func TestInvokeErrorHandling(t *testing.T) {
 	})
 
 	t.Run("rejects unknown response fields", func(t *testing.T) {
-		script := writeFakeAgent(t, `printf '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"unexpected\":true}"}]}}\n'`)
-		cfg := Config{Driver: DriverPi, Binary: script}
+		script := writeFakeAgent(t, `printf '{"unexpected":true}\n'`)
+		cfg := Config{Path: script}
 
 		var resp protocol.ReadResourceResponse
 		if err := Invoke(t.Context(), cfg, env, &resp); err == nil {
 			t.Fatal("expected error for unknown JSON field")
-		}
-	})
-
-	t.Run("fails on assistant error stopReason", func(t *testing.T) {
-		script := writeFakeAgent(t, `printf '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"rate limited","content":[]}}\n'`)
-		cfg := Config{Driver: DriverPi, Binary: script}
-
-		var resp protocol.ReadResourceResponse
-		err := Invoke(t.Context(), cfg, env, &resp)
-		if err == nil || !strings.Contains(err.Error(), "rate limited") {
-			t.Fatalf("expected error with stopReason details, got: %v", err)
-		}
-	})
-
-	t.Run("parses multi-turn stream with tool events", func(t *testing.T) {
-		script := writeFakeAgent(t, `cat <<'EOF'
-{"type":"session","version":3,"id":"s1"}
-{"type":"turn_start"}
-{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"az group show"}}
-{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":false,"durationMs":42,"result":{"content":[{"type":"text","text":"{\"name\":\"rg\"}"}]}}
-{"type":"message_end","message":{"role":"assistant","model":"test","stopReason":"toolUse","content":[{"type":"text","text":"Checking resource group..."}]}}
-{"type":"turn_start"}
-{"type":"message_end","message":{"role":"assistant","model":"test","stopReason":"stop","content":[{"type":"text","text":"{\"new_state\":{\"id\":\"1\",\"kind\":\"demo\",\"output\":{\"name\":\"rg\"}},\"diagnostics\":[]}"}]}}
-{"type":"agent_settled","aborted":false}
-EOF`)
-		cfg := Config{Driver: DriverPi, Binary: script}
-
-		var resp protocol.ReadResourceResponse
-		if err := Invoke(t.Context(), cfg, env, &resp); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !strings.Contains(string(resp.NewState), `"name":"rg"`) {
-			t.Fatalf("unexpected new_state: %s", resp.NewState)
 		}
 	})
 }
@@ -172,8 +172,8 @@ func writeFakeAgent(t *testing.T, body string) string {
 	return p
 }
 
-// TestInvokeWithRealPi exercises the real installed `pi` CLI against a local
-// mock OpenAI-compatible HTTP server (no external network or model login).
+// TestInvokeWithRealPi exercises an installed `pi` CLI configured via generic
+// path + args against a local mock OpenAI-compatible HTTP server.
 // Run with: TEST_REAL_PI=1 go test -v ./internal/agent
 func TestInvokeWithRealPi(t *testing.T) {
 	if os.Getenv("TEST_REAL_PI") == "" {
@@ -272,9 +272,8 @@ func TestInvokeWithRealPi(t *testing.T) {
 	}
 
 	cfg := Config{
-		Driver: DriverPi,
-		Model:  "localmock/mock-model",
-		Args:   []string{"--no-extensions", "--no-mcp", "--no-context-files", "--tools", "read"},
+		Path: "pi",
+		Args: []string{"--print", "--no-session", "--model", "localmock/mock-model", "--no-extensions", "--no-mcp", "--no-context-files", "--tools", "read"},
 	}
 	env := protocol.Envelope{
 		ProtocolVersion: protocol.ProtocolVersion,

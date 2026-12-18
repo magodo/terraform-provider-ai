@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -57,24 +56,16 @@ func (p *aiProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *p
 		},
 		Blocks: map[string]schema.Block{
 			"agent": schema.SingleNestedBlock{
-				Description: "Pre-installed agent CLI configuration.",
+				Description: "Headless agent CLI configuration.",
 				Attributes: map[string]schema.Attribute{
-					"driver": schema.StringAttribute{
+					"path": schema.StringAttribute{
 						Required:    true,
-						Description: "Agent CLI driver to invoke (currently: pi).",
-					},
-					"model": schema.StringAttribute{
-						Optional:    true,
-						Description: "Optional model selector passed to the agent CLI (otherwise the agent's default is used).",
-					},
-					"binary": schema.StringAttribute{
-						Optional:    true,
-						Description: "Optional path or executable name overriding the default driver binary.",
+						Description: "Executable name on PATH or filesystem path to the agent CLI (for example: pi, claude, codex).",
 					},
 					"args": schema.ListAttribute{
 						Optional:    true,
 						ElementType: types.StringType,
-						Description: "Optional additional CLI arguments passed to the agent executable.",
+						Description: "CLI arguments passed to the agent executable. The prompt is sent on stdin by default, or substituted wherever {{prompt}} appears in args.",
 					},
 				},
 			},
@@ -99,10 +90,8 @@ type providerModel struct {
 }
 
 type agentModel struct {
-	Driver types.String `tfsdk:"driver"`
-	Model  types.String `tfsdk:"model"`
-	Binary types.String `tfsdk:"binary"`
-	Args   types.List   `tfsdk:"args"`
+	Path types.String `tfsdk:"path"`
+	Args types.List   `tfsdk:"args"`
 }
 
 func (m providerModel) validate(ctx context.Context, diags *diag.Diagnostics) {
@@ -110,7 +99,7 @@ func (m providerModel) validate(ctx context.Context, diags *diag.Diagnostics) {
 		diags.AddAttributeError(
 			path.Root("agent"),
 			"Missing agent block",
-			"Configure an agent { ... } block specifying the pre-installed agent CLI.",
+			"Configure an agent { ... } block specifying the agent CLI path and args.",
 		)
 		return
 	}
@@ -120,14 +109,10 @@ func (m providerModel) validate(ctx context.Context, diags *diag.Diagnostics) {
 		if diags.HasError() {
 			return
 		}
-		if !a.Driver.IsUnknown() {
-			cfg := agent.Config{Driver: a.Driver.ValueString()}
-			if err := cfg.Validate(); err != nil {
-				diags.AddAttributeError(path.Root("agent").AtName("driver"), "Unsupported agent driver", err.Error())
+		if !a.Path.IsUnknown() {
+			if err := (agent.Config{Path: a.Path.ValueString()}).Validate(); err != nil {
+				diags.AddAttributeError(path.Root("agent").AtName("path"), "Invalid agent path", err.Error())
 			}
-		}
-		if !a.Binary.IsNull() && !a.Binary.IsUnknown() && strings.TrimSpace(a.Binary.ValueString()) == "" {
-			diags.AddAttributeError(path.Root("agent").AtName("binary"), "Invalid agent binary", "agent.binary must not be empty when set.")
 		}
 	}
 }
@@ -191,10 +176,8 @@ func (c *providerConfig) agentConfig(ctx context.Context) (agent.Config, error) 
 		}
 	}
 	return agent.Config{
-		Driver: a.Driver.ValueString(),
-		Model:  a.Model.ValueString(),
-		Binary: a.Binary.ValueString(),
-		Args:   extraArgs,
+		Path: a.Path.ValueString(),
+		Args: extraArgs,
 	}, nil
 }
 

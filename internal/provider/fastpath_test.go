@@ -138,16 +138,12 @@ func TestTryFastPathReadProjectsManagedFieldsAndFallsBack(t *testing.T) {
 	}
 	agentObj := types.ObjectValueMust(
 		map[string]attr.Type{
-			"driver": types.StringType,
-			"model":  types.StringType,
-			"binary": types.StringType,
-			"args":   types.ListType{ElemType: types.StringType},
+			"path": types.StringType,
+			"args": types.ListType{ElemType: types.StringType},
 		},
 		map[string]attr.Value{
-			"driver": types.StringValue("pi"),
-			"model":  types.StringNull(),
-			"binary": types.StringNull(),
-			"args":   types.ListNull(types.StringType),
+			"path": types.StringValue("pi"),
+			"args": types.ListNull(types.StringType),
 		},
 	)
 

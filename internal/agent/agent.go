@@ -1,5 +1,5 @@
-// Package agent invokes a pre-installed agent CLI directly for each Terraform
-// protocol v6 resource operation.
+// Package agent invokes a user-configured headless agent CLI for each
+// Terraform protocol v6 resource operation.
 package agent
 
 import (
@@ -21,54 +21,47 @@ import (
 )
 
 const (
-	DriverPi = "pi"
+	// PromptPlaceholder can be placed in agent.args for CLIs that expect the
+	// prompt as a command-line argument rather than on stdin.
+	PromptPlaceholder = "{{prompt}}"
 
 	defaultTimeout = 5 * time.Minute
+	maxStdoutBytes = 4 << 20 // 4 MiB
 	maxStderrBytes = 64 << 10
 )
 
-// Config describes which pre-installed agent CLI to invoke and how to map
-// provider options to its flags.
+// Config describes the agent CLI executable and arguments to invoke.
 type Config struct {
-	Driver string
-	Model  string
-	Binary string
-	Args   []string
+	Path string
+	Args []string
 }
 
-// Validate checks that the agent configuration uses a supported driver.
+// Validate checks that an executable path is configured.
 func (c Config) Validate() error {
-	switch c.Driver {
-	case DriverPi:
-		return nil
-	case "":
-		return errors.New("agent.driver is required")
-	default:
-		return fmt.Errorf("unsupported agent.driver %q (supported: %q)", c.Driver, DriverPi)
+	if strings.TrimSpace(c.Path) == "" {
+		return errors.New("agent.path must be a non-empty executable name or path")
 	}
+	return nil
 }
 
-// Command returns the executable and CLI arguments for the configured agent.
-func (c Config) Command() (string, []string, error) {
+// prepareCommand resolves the executable, arguments, and whether the prompt
+// should be written to stdin (false when {{prompt}} appears in args).
+func (c Config) prepareCommand(prompt string) (bin string, args []string, useStdin bool, err error) {
 	if err := c.Validate(); err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
-
-	switch c.Driver {
-	case DriverPi:
-		bin := strings.TrimSpace(c.Binary)
-		if bin == "" {
-			bin = "pi"
+	bin = strings.TrimSpace(c.Path)
+	args = make([]string, len(c.Args))
+	substituted := false
+	for i, a := range c.Args {
+		if strings.Contains(a, PromptPlaceholder) {
+			args[i] = strings.ReplaceAll(a, PromptPlaceholder, prompt)
+			substituted = true
+		} else {
+			args[i] = a
 		}
-		args := []string{"--mode", "json", "--no-session"}
-		if m := strings.TrimSpace(c.Model); m != "" {
-			args = append(args, "--model", m)
-		}
-		args = append(args, c.Args...)
-		return bin, args, nil
-	default:
-		return "", nil, fmt.Errorf("unsupported agent.driver %q", c.Driver)
 	}
+	return bin, args, !substituted, nil
 }
 
 const commonInstructions = `You are acting as a Terraform Plugin Protocol v6 provider backend for ai_resource.
@@ -127,13 +120,14 @@ func BuildPrompt(env protocol.Envelope) ([]byte, error) {
 }
 
 // Invoke runs the configured agent CLI for the given protocol v6 envelope,
-// streams its progress to tflog, and unmarshals its final JSON response into out.
+// streams its stdout and stderr lines live to tflog, and unmarshals the JSON
+// response printed to stdout into out.
 func Invoke(ctx context.Context, cfg Config, env protocol.Envelope, out any) error {
-	bin, args, err := cfg.Command()
+	prompt, err := BuildPrompt(env)
 	if err != nil {
 		return err
 	}
-	prompt, err := BuildPrompt(env)
+	bin, args, useStdin, err := cfg.prepareCommand(string(prompt))
 	if err != nil {
 		return err
 	}
@@ -141,9 +135,8 @@ func Invoke(ctx context.Context, cfg Config, env protocol.Envelope, out any) err
 	start := time.Now()
 	tflog.Debug(ctx, "Invoking agent CLI", map[string]any{
 		"method": env.Method,
-		"driver": cfg.Driver,
-		"binary": bin,
-		"args":   args,
+		"path":   bin,
+		"args":   cfg.Args,
 	})
 	tflog.Trace(ctx, "Agent prompt", map[string]any{
 		"method": env.Method,
@@ -157,12 +150,14 @@ func Invoke(ctx context.Context, cfg Config, env protocol.Envelope, out any) err
 	cmd.WaitDelay = 2 * time.Second
 	configureProcessGroup(cmd)
 	cmd.Env = filterEnv(os.Environ())
-	cmd.Stdin = bytes.NewReader(prompt)
-
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return fmt.Errorf("open agent stdout pipe: %w", err)
+	if useStdin {
+		cmd.Stdin = bytes.NewReader(prompt)
 	}
+
+	stdoutBuf := &cappedBuffer{limit: maxStdoutBytes}
+	stderrBuf := &cappedBuffer{limit: maxStderrBytes, dropOverflow: true}
+	cmd.Stdout = stdoutBuf
+
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
 		return fmt.Errorf("open agent stderr pipe: %w", err)
@@ -172,18 +167,8 @@ func Invoke(ctx context.Context, cfg Config, env protocol.Envelope, out any) err
 		return fmt.Errorf("start agent %q: %w", bin, err)
 	}
 
-	var (
-		wg        sync.WaitGroup
-		outcome   *assistantOutcome
-		streamErr error
-		stderrBuf = &cappedBuffer{limit: maxStderrBytes, dropOverflow: true}
-	)
-
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		outcome, streamErr = consumePiJSONStream(ctx, env.Method, stdoutPipe)
-	}()
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		streamStderr(ctx, env.Method, stderrPipe, stderrBuf)
@@ -202,29 +187,21 @@ func Invoke(ctx context.Context, cfg Config, env protocol.Envelope, out any) err
 		}
 		return fmt.Errorf("agent %q failed: %w", bin, waitErr)
 	}
-	if streamErr != nil {
-		return streamErr
-	}
-	if outcome == nil {
-		return errors.New("agent did not emit a final assistant message")
-	}
 
-	switch outcome.StopReason {
-	case "error", "aborted", "length":
-		if outcome.ErrorMessage != "" {
-			return fmt.Errorf("agent response ended with stopReason=%q: %s", outcome.StopReason, outcome.ErrorMessage)
-		}
-		return fmt.Errorf("agent response ended with stopReason=%q", outcome.StopReason)
-	}
-
-	rawJSON, err := extractJSONObject([]byte(outcome.Text))
+	rawJSON, err := extractJSONObject(stdoutBuf.Bytes())
 	if err != nil {
+		if rawOut := strings.TrimSpace(stdoutBuf.String()); rawOut != "" {
+			tflog.Debug(ctx, "Agent stdout", map[string]any{
+				"method": env.Method,
+				"output": rawOut,
+			})
+		}
 		return err
 	}
 
-	tflog.Trace(ctx, "Agent response JSON", map[string]any{
+	tflog.Debug(ctx, "Agent response", map[string]any{
 		"method":   env.Method,
-		"response": string(rawJSON),
+		"response": prettyJSON(rawJSON),
 	})
 
 	dec := json.NewDecoder(bytes.NewReader(rawJSON))
@@ -261,6 +238,23 @@ func streamStderr(ctx context.Context, method string, r io.Reader, capture io.Wr
 	}
 }
 
+func readLineLimited(r *bufio.Reader, limit int) ([]byte, error) {
+	var buf []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if len(buf)+len(frag) > limit {
+			return nil, fmt.Errorf("line exceeded %d bytes", limit)
+		}
+		buf = append(buf, frag...)
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		buf = bytes.TrimSuffix(buf, []byte("\n"))
+		buf = bytes.TrimSuffix(buf, []byte("\r"))
+		return buf, err
+	}
+}
+
 func filterEnv(base []string) []string {
 	env := make([]string, 0, len(base))
 	for _, entry := range base {
@@ -271,6 +265,14 @@ func filterEnv(base []string) []string {
 		env = append(env, entry)
 	}
 	return env
+}
+
+func prettyJSON(raw []byte) string {
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, raw, "", "  "); err != nil {
+		return string(raw)
+	}
+	return buf.String()
 }
 
 // extractJSONObject trims whitespace and strips an optional single outer

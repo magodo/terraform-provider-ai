@@ -1,6 +1,6 @@
 # terraform-provider-ai
 
-An AI-driven Terraform provider built on `terraform-plugin-framework` (Protocol v6). It exposes a single generic resource, `ai_resource`, and delegates validation, plan modification, refresh, and CRUD directly to a pre-installed agent CLI (starting with `pi`).
+An AI-driven Terraform provider built on `terraform-plugin-framework` (Protocol v6). It exposes a single generic resource, `ai_resource`, and delegates plan modification, refresh, and CRUD directly to any user-configured headless agent CLI (`pi`, `claude`, `codex`, `copilot`, or a custom script).
 
 ## Provider Schema
 
@@ -11,10 +11,17 @@ provider "ai" {
   alias = "blobs"
 
   agent {
-    driver = "pi"
-    model  = var.model # optional; otherwise uses the agent's default
-    # binary = "/custom/path/to/pi" # optional
-    # args   = ["--thinking", "low"] # optional extra CLI flags
+    path = "pi"
+    args = ["--print", "--no-session", "--thinking", "low"]
+    # Or any other headless agent CLI, e.g.:
+    # path = "claude"
+    # args = ["-p", "--model", "sonnet"]
+    #
+    # path = "codex"
+    # args = ["exec", "-"]
+    #
+    # For CLIs that take the prompt as a flag instead of stdin, include {{prompt}}:
+    # args = ["-p", "{{prompt}}"]
   }
 
   settings = {
@@ -28,7 +35,7 @@ provider "ai" {
 }
 ```
 
-- **`agent` (required block)**: selects the pre-installed agent CLI (`driver = "pi"` in v1) and maps options like `model`, `binary`, and `args` directly to its CLI invocation (`pi --mode json --no-session`). Each operation runs in a fresh session with no cross-run session dependency.
+- **`agent` (required block)**: configures the headless agent CLI via `path` (executable name on `PATH` or filesystem path) and optional `args`. The prompt is sent on stdin by default, or substituted wherever `{{prompt}}` appears in `args`. The CLI must print a single JSON response object (optionally in a markdown code fence) to stdout.
 - **`settings` (optional dynamic)**: arbitrary provider context (platform, scope, auth, conventions, etc.) passed in the prompt to every resource operation.
 - **`instructions` (optional string)**: additional prompt instructions applied to every resource.
 
@@ -101,10 +108,10 @@ When the agent succeeds on `Create`, `Update`, or `Read`, it may return an optio
 
 ## Observability (`TF_LOG`)
 
-The provider runs Pi with `--mode json` and streams its progress live via `tflog`:
+The provider streams both stdout and stderr lines from the agent subprocess live via `tflog`:
 
-- `TF_LOG_PROVIDER=DEBUG terraform apply` — logs each RPC invocation, turn start, tool call (`tool`, `args`, `duration_ms`, `is_error`), assistant messages, retries, stderr lines, and RPC completion duration.
-- `TF_LOG_PROVIDER=TRACE terraform apply` — additionally logs the full prompt, tool output text, assistant thinking blocks, and extracted response JSON.
+- `TF_LOG_PROVIDER=DEBUG terraform apply` — logs each RPC invocation, live stderr lines from the agent, the complete JSON response in one log entry, fast-path read hits/fallbacks, and RPC completion duration.
+- `TF_LOG_PROVIDER=TRACE terraform apply` — additionally logs the full prompt.
 
 ## Tests
 
