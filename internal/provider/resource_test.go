@@ -67,6 +67,14 @@ func TestParseResourceStateValidation(t *testing.T) {
 			wantErr:          false,
 		},
 		{
+			name:             "valid state when parent_id is optional/unset",
+			raw:              `{"id":"obj/1","parent_id":"derived/parent","kind":"demo/doc","output":{"name":"a"}}`,
+			expectedKind:     "demo/doc",
+			expectedParentID: "",
+			expectedID:       "obj/1",
+			wantErr:          false,
+		},
+		{
 			name:             "parent_id mismatch rejected",
 			raw:              `{"id":"obj/1","parent_id":"parent/2","kind":"demo/doc","output":{"name":"a"}}`,
 			expectedKind:     "demo/doc",

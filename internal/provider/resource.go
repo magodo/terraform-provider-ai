@@ -63,8 +63,8 @@ func aiResourceSchema() schema.Schema {
 				},
 			},
 			"parent_id": schema.StringAttribute{
-				Required:    true,
-				Description: "Identifier of the parent scope or container for this object.",
+				Optional:    true,
+				Description: "Optional identifier of the parent scope or container for this object.",
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
@@ -875,7 +875,7 @@ func parseResourceState(raw json.RawMessage, expectedKind, expectedParentID, exp
 	if rs.Kind != expectedKind {
 		return protocol.ResourceState{}, fmt.Errorf("new_state.kind %q does not match expected kind %q", rs.Kind, expectedKind)
 	}
-	if rs.ParentID != "" && rs.ParentID != expectedParentID {
+	if expectedParentID != "" && rs.ParentID != "" && rs.ParentID != expectedParentID {
 		return protocol.ResourceState{}, fmt.Errorf("new_state.parent_id %q does not match expected parent_id %q", rs.ParentID, expectedParentID)
 	}
 	if !protocol.IsJSONObject(rs.Output) {

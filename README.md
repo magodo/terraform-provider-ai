@@ -53,7 +53,7 @@ resource "ai_resource" "docs" {
 }
 ```
 
-- **`parent_id` (required string, `RequiresReplace`)**: identifier of the parent scope or container for this object (e.g. an Azure subscription/resource group ID or GitHub org).
+- **`parent_id` (optional string, `RequiresReplace`)**: optional identifier of the parent scope or container for this object (e.g. an Azure subscription/resource group ID or GitHub org).
 - **`kind` (required string, `RequiresReplace`)**: platform-qualified object type.
 - **`properties` (required dynamic)**: desired values of the fields Terraform manages. Removing a key relinquishes ownership without resetting the remote setting.
 - **`id` (computed string)**: stable remote identifier recorded on create and reused for read/update/delete.
