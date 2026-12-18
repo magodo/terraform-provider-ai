@@ -46,6 +46,77 @@ func TestValidateCommandTemplate(t *testing.T) {
 			t.Fatalf("expected error for invalid command %v", cmd)
 		}
 	}
+
+	// Create/update validation checks.
+	if err := validateCommandTemplateFor([]string{"cli", "put", "{{parent_id}}/{{properties.name}}", "--body", "{{body_json}}"}, cmdKindCreate); err != nil {
+		t.Fatalf("expected valid create command: %v", err)
+	}
+	if err := validateCommandTemplateFor([]string{"cli", "create", "--static"}, cmdKindCreate); err == nil {
+		t.Fatal("expected static create command to be rejected")
+	}
+	if err := validateCommandTemplateFor([]string{"cli", "patch", "{{id}}", "--body", "{{patch_json}}"}, cmdKindUpdate); err != nil {
+		t.Fatalf("expected valid update command: %v", err)
+	}
+	if err := validateCommandTemplateFor([]string{"cli", "patch", "--body", "{{patch_json}}"}, cmdKindUpdate); err == nil {
+		t.Fatal("expected update command without instance placeholder to be rejected")
+	}
+	if err := validateCommandTemplateFor([]string{"cli", "get", "{{id}}", "--body", "{{properties_json}}"}, cmdKindReadOrDelete); err == nil {
+		t.Fatal("expected payload placeholder in read command to be rejected")
+	}
+}
+
+func TestPayloadPlaceholders(t *testing.T) {
+	vars := fastPathVars{
+		ID:              "/items/alpha",
+		ParentID:        "/items",
+		Properties:      json.RawMessage(`{"name":"alpha","location":"east","tags":{"env":"prod","team":"core"}}`),
+		PriorProperties: json.RawMessage(`{"name":"alpha","location":"east","tags":{"env":"dev"}}`),
+		Output:          json.RawMessage(`{"id":"/items/alpha","name":"alpha","location":"east","tags":{"env":"dev","unowned":"keep"},"extra":1}`),
+	}
+
+	// {{body_json}} omits top-level "name" because {{properties.name}} is in the command.
+	args, err := resolveFastPathArgsFor(
+		[]string{"cli", "put", "{{parent_id}}/{{properties.name}}", "--body", "{{body_json}}"},
+		cmdKindCreate,
+		vars,
+	)
+	if err != nil {
+		t.Fatalf("resolve body_json failed: %v", err)
+	}
+	if args[1] != "/items/alpha" || strings.Contains(args[3], `"name"`) || !strings.Contains(args[3], `"location":"east"`) {
+		t.Fatalf("unexpected body_json args: %v", args)
+	}
+
+	// {{patch_json}} includes only changed/added keys.
+	patchArgs, err := resolveFastPathArgsFor(
+		[]string{"cli", "patch", "{{id}}", "--body", "{{patch_json}}"},
+		cmdKindUpdate,
+		vars,
+	)
+	if err != nil {
+		t.Fatalf("resolve patch_json failed: %v", err)
+	}
+	if patchArgs[3] != `{"tags":{"env":"prod","team":"core"}}` {
+		t.Fatalf("unexpected patch_json: %s", patchArgs[3])
+	}
+
+	// {{merged_json}} preserves unowned remote fields while overlaying planned properties.
+	mergedArgs, err := resolveFastPathArgsFor(
+		[]string{"cli", "put", "{{id}}", "--body", "{{merged_json}}"},
+		cmdKindUpdate,
+		vars,
+	)
+	if err != nil {
+		t.Fatalf("resolve merged_json failed: %v", err)
+	}
+	var merged map[string]any
+	if err := json.Unmarshal([]byte(mergedArgs[3]), &merged); err != nil {
+		t.Fatal(err)
+	}
+	tags := merged["tags"].(map[string]any)
+	if tags["env"] != "prod" || tags["team"] != "core" || tags["unowned"] != "keep" || merged["extra"].(float64) != 1 {
+		t.Fatalf("unexpected merged_json: %s", mergedArgs[3])
+	}
 }
 
 func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
@@ -311,5 +382,124 @@ func TestTryFastPathReadAndDelete(t *testing.T) {
 	fb, handled := r.tryFastPathRead(ctx, &state, mask)
 	if handled || !strings.Contains(fb, "read_command") {
 		t.Fatalf("expected read fallback with reason, got handled=%v fb=%q", handled, fb)
+	}
+}
+
+func TestTryFastPathCreateAndUpdate(t *testing.T) {
+	ctx := t.Context()
+	cacheDir := t.TempDir()
+	t.Setenv(fastPathCacheEnv, cacheDir)
+	storeDir := t.TempDir()
+
+	// Tiny shell-free Python helper acting as a generic REST-like CLI.
+	helper := filepath.Join(t.TempDir(), "mock-cli")
+	script := `#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+op, path = sys.argv[1], Path(sys.argv[2])
+if op == "create":
+    body = json.loads(sys.argv[3])
+    body["id"] = str(path)
+    body["server_field"] = "v1"
+    path.write_text(json.dumps(body))
+    print(json.dumps(body))
+elif op == "update":
+    body = json.loads(sys.argv[3])
+    body["id"] = str(path)
+    path.write_text(json.dumps(body))
+    print(json.dumps(body))
+elif op == "read":
+    print(path.read_text())
+`
+	if err := os.WriteFile(helper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	settings, err := dynamic.FromJSONImplied([]byte(`{"store":"` + storeDir + `"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentObj := types.ObjectValueMust(
+		map[string]attr.Type{
+			"path": types.StringType,
+			"args": types.ListType{ElemType: types.StringType},
+		},
+		map[string]attr.Value{
+			"path": types.StringValue("pi"),
+			"args": types.ListNull(types.StringType),
+		},
+	)
+	r := &aiResource{
+		cfg: &providerConfig{
+			model: providerModel{
+				Agent:        agentObj,
+				Settings:     settings,
+				Instructions: types.StringNull(),
+			},
+		},
+	}
+
+	r.cacheFastPath(ctx, "local/item", &protocol.FastPath{
+		ReadCommand:   []string{helper, "read", "{{id}}"},
+		CreateCommand: []string{helper, "create", "{{settings.store}}/{{properties.name}}.json", "{{properties_json}}"},
+		UpdateCommand: []string{helper, "update", "{{id}}", "{{merged_json}}"},
+	}, nil)
+
+	// Fast-path Create.
+	createProps, err := dynamic.FromJSONImplied([]byte(`{"name":"alpha","tags":{"env":"dev"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	createMask, err := buildManagedMask(createProps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := resourceModel{
+		ParentID:   types.StringValue(storeDir),
+		Kind:       types.StringValue("local/item"),
+		Properties: createProps,
+	}
+	created, fb, handled := r.tryFastPathCreate(ctx, &plan, createMask)
+	if !handled || fb != "" {
+		t.Fatalf("expected fast-path create hit, got handled=%v fb=%q", handled, fb)
+	}
+	wantID := filepath.Join(storeDir, "alpha.json")
+	if created.ID.ValueString() != wantID {
+		t.Fatalf("got ID %q, want %q", created.ID.ValueString(), wantID)
+	}
+
+	// Simulate an unmanaged external tag added remotely before Update.
+	doc := map[string]any{}
+	rawDoc, _ := os.ReadFile(wantID)
+	_ = json.Unmarshal(rawDoc, &doc)
+	doc["tags"].(map[string]any)["external"] = "keep-me"
+	patchedDoc, _ := json.Marshal(doc)
+	_ = os.WriteFile(wantID, patchedDoc, 0o600)
+
+	// Fast-path Update with {{merged_json}} refreshes live state first and preserves "external" tag!
+	updateProps, err := dynamic.FromJSONImplied([]byte(`{"name":"alpha","tags":{"env":"prod"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	updateMask, err := buildManagedMask(updateProps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatePlan := resourceModel{
+		ID:         created.ID,
+		ParentID:   created.ParentID,
+		Kind:       created.Kind,
+		Properties: updateProps,
+	}
+	updated, fb, handled := r.tryFastPathUpdate(ctx, &created, &updatePlan, updateMask)
+	if !handled || fb != "" {
+		t.Fatalf("expected fast-path update hit, got handled=%v fb=%q", handled, fb)
+	}
+	outJSON, err := dynamic.ToJSON(updated.Output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(outJSON), `"env":"prod"`) || !strings.Contains(string(outJSON), `"external":"keep-me"`) || !strings.Contains(string(outJSON), `"server_field":"v1"`) {
+		t.Fatalf("expected unmanaged fields preserved after fast-path update, got: %s", outJSON)
 	}
 }

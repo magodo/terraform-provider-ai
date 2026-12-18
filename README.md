@@ -105,6 +105,8 @@ Each `(provider_context, kind)` pair maintains a local, concurrency-safe cache u
 As operations succeed, the agent lazily populates `fast_path` fields:
 
 - **`read_command`**: shell-free `argv` template (using `{{id}}`, `{{parent_id}}`, `{{properties.<key>}}`, `{{output.<key>}}`, `{{settings.<key>}}`) used to execute `ReadResource` directly (~0.2–0.3s, 0 LLM calls). Only exit `0` + a valid JSON object uses the fast path.
+- **`create_command` & `id_path`**: shell-free `argv` template (also supporting `{{properties_json}}` and `{{body_json}}`, which omits top-level keys already referenced via `{{properties.<key>}}`) for deterministic `Create`. Extracts the remote ID from `id_path` (default `"id"`) and verifies convergence before succeeding.
+- **`update_command`**: shell-free `argv` template (also supporting `{{patch_json}}` for changed keys and `{{merged_json}}` which refreshes live `output` and deep-merges `planned_state.properties` to preserve unmanaged fields) for deterministic `Update`.
 - **`delete_command`**: shell-free `argv` template for `Delete` (verified absent via `read_command` with brief polling when available).
 - **`immutable_paths` & `known_keys`**: validated property paths used to evaluate `PlanResourceChange` locally in 0ms when all configured keys are already known (unseen keys always fall back to the agent).
 - **`notes`**: compact platform notes (working API version, ID/payload shape, CLI syntax) injected via `fast_path_context.cached` on subsequent LLM calls for the same `kind` to skip discovery turns.

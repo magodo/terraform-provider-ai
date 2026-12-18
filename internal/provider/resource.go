@@ -394,6 +394,136 @@ func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, 
 	return "", true
 }
 
+func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel, mask json.RawMessage) (created resourceModel, fallbackErr string, handled bool) {
+	if r.cfg == nil {
+		return resourceModel{}, "", false
+	}
+	pctx, err := r.cfg.buildPromptContext()
+	if err != nil {
+		return resourceModel{}, "", false
+	}
+	kind := plan.Kind.ValueString()
+	entry, ok := loadFastPathEntry(pctx, kind)
+	if !ok || len(entry.CreateCommand) == 0 {
+		return resourceModel{}, "", false
+	}
+
+	start := time.Now()
+	vars := buildFastPathVars(plan, pctx)
+	id, outputJSON, err := runFastPathCreate(ctx, entry, vars)
+	if err != nil {
+		tflog.Debug(ctx, "Fast-path Create fallback to agent", map[string]any{
+			"kind":        kind,
+			"command":     entry.CreateCommand,
+			"duration_ms": time.Since(start).Milliseconds(),
+			"reason":      err.Error(),
+		})
+		return resourceModel{}, fmt.Sprintf("cached create_command %v failed: %s", entry.CreateCommand, err.Error()), false
+	}
+
+	managed, fullOutput, decErr := decodeObservation(ctx, plan.Properties, mask, outputJSON)
+	if (decErr != nil || !managed.Equal(plan.Properties)) && len(entry.ReadCommand) > 0 {
+		vars.ID = id
+		vars.Output = outputJSON
+		if readOut, rerr := runFastPathRead(ctx, entry.ReadCommand, vars); rerr == nil {
+			managed, fullOutput, decErr = decodeObservation(ctx, plan.Properties, mask, readOut)
+		}
+	}
+	if decErr != nil || !managed.Equal(plan.Properties) {
+		reason := "observed properties did not converge to plan"
+		if decErr != nil {
+			reason = decErr.Error()
+		}
+		tflog.Debug(ctx, "Fast-path Create did not converge; falling back to agent", map[string]any{
+			"kind":        kind,
+			"id":          id,
+			"duration_ms": time.Since(start).Milliseconds(),
+			"reason":      reason,
+		})
+		return resourceModel{}, fmt.Sprintf("cached create_command created id=%q but %s; inspect live state before mutating", id, reason), false
+	}
+
+	tflog.Debug(ctx, "Fast-path Create succeeded", map[string]any{
+		"kind":        kind,
+		"id":          id,
+		"command":     entry.CreateCommand,
+		"duration_ms": time.Since(start).Milliseconds(),
+	})
+	return resourceModel{
+		ID:         types.StringValue(id),
+		ParentID:   plan.ParentID,
+		Kind:       plan.Kind,
+		Properties: managed,
+		Output:     fullOutput,
+	}, "", true
+}
+
+func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourceModel, mask json.RawMessage) (updated resourceModel, fallbackErr string, handled bool) {
+	if r.cfg == nil {
+		return resourceModel{}, "", false
+	}
+	pctx, err := r.cfg.buildPromptContext()
+	if err != nil {
+		return resourceModel{}, "", false
+	}
+	kind := plan.Kind.ValueString()
+	entry, ok := loadFastPathEntry(pctx, kind)
+	if !ok || len(entry.UpdateCommand) == 0 {
+		return resourceModel{}, "", false
+	}
+
+	start := time.Now()
+	vars := buildFastPathVars(plan, pctx)
+	vars.ID = prior.ID.ValueString()
+	vars.PriorProperties, _ = dynamic.ToJSON(prior.Properties)
+	vars.Output, _ = dynamic.ToJSON(prior.Output)
+
+	outputJSON, err := runFastPathUpdate(ctx, entry, vars)
+	if err != nil {
+		tflog.Debug(ctx, "Fast-path Update fallback to agent", map[string]any{
+			"kind":        kind,
+			"command":     entry.UpdateCommand,
+			"duration_ms": time.Since(start).Milliseconds(),
+			"reason":      err.Error(),
+		})
+		return resourceModel{}, fmt.Sprintf("cached update_command %v failed: %s", entry.UpdateCommand, err.Error()), false
+	}
+
+	managed, fullOutput, decErr := decodeObservation(ctx, plan.Properties, mask, outputJSON)
+	if (decErr != nil || !managed.Equal(plan.Properties)) && len(entry.ReadCommand) > 0 {
+		if readOut, rerr := runFastPathRead(ctx, entry.ReadCommand, vars); rerr == nil {
+			managed, fullOutput, decErr = decodeObservation(ctx, plan.Properties, mask, readOut)
+		}
+	}
+	if decErr != nil || !managed.Equal(plan.Properties) {
+		reason := "observed properties did not converge to plan"
+		if decErr != nil {
+			reason = decErr.Error()
+		}
+		tflog.Debug(ctx, "Fast-path Update did not converge; falling back to agent", map[string]any{
+			"kind":        kind,
+			"id":          prior.ID.ValueString(),
+			"duration_ms": time.Since(start).Milliseconds(),
+			"reason":      reason,
+		})
+		return resourceModel{}, fmt.Sprintf("cached update_command ran on id=%q but %s; inspect live state before mutating", prior.ID.ValueString(), reason), false
+	}
+
+	tflog.Debug(ctx, "Fast-path Update succeeded", map[string]any{
+		"kind":        kind,
+		"id":          prior.ID.ValueString(),
+		"command":     entry.UpdateCommand,
+		"duration_ms": time.Since(start).Milliseconds(),
+	})
+	return resourceModel{
+		ID:         prior.ID,
+		ParentID:   plan.ParentID,
+		Kind:       plan.Kind,
+		Properties: managed,
+		Output:     fullOutput,
+	}, "", true
+}
+
 func (r *aiResource) tryFastPathDelete(ctx context.Context, state *resourceModel) (fallbackErr string, handled bool) {
 	if r.cfg == nil {
 		return "", false
@@ -452,7 +582,14 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		return
 	}
 
-	agentResp, ok := r.invokeApply(ctx, tftypes.Value{}, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), "", &resp.Diagnostics)
+	created, fallbackErr, handled := r.tryFastPathCreate(ctx, &plan, mask)
+	if handled {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &created)...)
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
+		return
+	}
+
+	agentResp, ok := r.invokeApply(ctx, tftypes.Value{}, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), fallbackErr, &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -537,7 +674,14 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		return
 	}
 
-	agentResp, ok := r.invokeApply(ctx, req.State.Raw, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), "", &resp.Diagnostics)
+	fastUpdated, fallbackErr, handled := r.tryFastPathUpdate(ctx, &prior, &plan, mask)
+	if handled {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &fastUpdated)...)
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
+		return
+	}
+
+	agentResp, ok := r.invokeApply(ctx, req.State.Raw, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), fallbackErr, &resp.Diagnostics)
 	if !ok {
 		return
 	}

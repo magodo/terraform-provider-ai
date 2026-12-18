@@ -101,10 +101,12 @@ Execute the approved change using local tools, minimizing tool turns (e.g. use t
 - If request.prior_state is non-null and request.planned_state is non-null: UPDATE the existing object (request.prior_state.id) in place by patching only the configured properties. Never replace/recreate it, and never reset fields omitted from planned_state.properties. Read it back and return the same id and full state-safe output.
 - If request.prior_state is non-null and request.planned_state is null: DELETE the existing object (request.prior_state.id), verify it is gone, and return {"new_state": null, "diagnostics": []}.
 Include fast_path fields for what just succeeded (never guess untested commands):
-- On create/update: read_command (shell-free argv with placeholders), optional immutable_paths, known_keys, and compact notes (API version, payload shape, ID format).
+- Placeholders supported in shell-free argv templates (not bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, {{kind}}, {{properties.<key>}}, {{output.<key>}}, {{settings.<key>}}, plus JSON payload placeholders: {{properties_json}} (full properties JSON), {{body_json}} (properties JSON omitting any top-level keys already referenced via {{properties.<key>}}), {{patch_json}} (only changed/added keys on update), and {{merged_json}} (live remote output deep-merged with planned properties).
+- On create: create_command (if a single shell-free command creates the object and prints its JSON object), optional id_path (dot-path to the stable ID in the JSON output; defaults to "id"), read_command, immutable_paths, known_keys, and compact notes.
+- On update: update_command (if a single shell-free command safely patches/updates only owned fields without resetting omitted keys), read_command, immutable_paths, known_keys, and compact notes.
 - On delete: delete_command (shell-free argv with placeholders that deletes the resource) and optional notes.
 Response JSON schema:
-{"new_state": {"id": "<stable remote id>", "kind": "<kind>", "output": {...}} | null, "fast_path": {"read_command": [...], "delete_command": [...], "immutable_paths": [...], "known_keys": [...], "notes": "..."}, "diagnostics": []}`,
+{"new_state": {"id": "<stable remote id>", "kind": "<kind>", "output": {...}} | null, "fast_path": {"read_command": [...], "create_command": [...], "update_command": [...], "delete_command": [...], "id_path": "id", "immutable_paths": [...], "known_keys": [...], "notes": "..."}, "diagnostics": []}`,
 }
 
 // BuildPrompt renders the prompt sent to the agent CLI for a protocol v6 RPC.

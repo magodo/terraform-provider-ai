@@ -36,9 +36,25 @@ type FastPath struct {
 	// that prints the full state-safe remote JSON object on exit 0.
 	ReadCommand []string `json:"read_command,omitempty"`
 
+	// CreateCommand is a shell-free argv template referencing at least one
+	// property/payload placeholder ({{properties_json}}, {{body_json}}, or
+	// {{properties.<path>}}) that creates the remote object and prints its JSON
+	// representation on exit 0.
+	CreateCommand []string `json:"create_command,omitempty"`
+
+	// UpdateCommand is a shell-free argv template referencing at least one
+	// instance placeholder and one payload placeholder ({{properties_json}},
+	// {{body_json}}, {{patch_json}}, {{merged_json}}, or {{properties.<path>}})
+	// that updates the existing remote object in place on exit 0.
+	UpdateCommand []string `json:"update_command,omitempty"`
+
 	// DeleteCommand is a shell-free argv template referencing at least one
 	// instance placeholder that deletes the remote object on exit 0.
 	DeleteCommand []string `json:"delete_command,omitempty"`
+
+	// IDPath is the dot-separated path to the stable resource ID inside the
+	// JSON object returned by CreateCommand (defaults to "id").
+	IDPath string `json:"id_path,omitempty"`
 
 	// ImmutablePaths lists property paths (at least 2 steps, starting with
 	// "properties") whose modification on an existing object requires replacement.
