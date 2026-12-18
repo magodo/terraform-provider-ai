@@ -125,7 +125,7 @@ func TestInvokeRPCWithoutConfiguredProvider(t *testing.T) {
 	r := &aiResource{}
 	var diags diag.Diagnostics
 	var out protocol.ReadResourceResponse
-	r.invokeRPC(t.Context(), protocol.MethodReadResource, protocol.ReadResourceRequest{}, nil, &out, &diags)
+	r.invokeRPC(t.Context(), protocol.MethodReadResource, protocol.ReadResourceRequest{}, nil, "demo/doc", "", &out, &diags)
 	if !diags.HasError() {
 		t.Fatal("expected error diagnostic when provider is not configured")
 	}

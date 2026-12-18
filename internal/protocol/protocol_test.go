@@ -60,9 +60,10 @@ func TestAppendDiagnostics(t *testing.T) {
 			Attribute: AttributePath{"properties", "private"},
 		},
 		{
-			Severity: "ERROR",
-			Summary:  "Invalid name",
-			Detail:   "Repository name cannot contain spaces.",
+			Severity:      "error",
+			Summary:       "Invalid location",
+			Detail:        "Unknown region.",
+			AttributePath: AttributePath{"properties", "location"},
 		},
 	})
 
@@ -77,6 +78,15 @@ func TestAppendDiagnostics(t *testing.T) {
 	wantPath := path.Root("properties").AtName("private")
 	if !warnWithPath.Path().Equal(wantPath) {
 		t.Fatalf("got path %v, want %v", warnWithPath.Path(), wantPath)
+	}
+
+	errWithPath, ok := diags.Errors()[0].(diag.DiagnosticWithPath)
+	if !ok {
+		t.Fatalf("expected error with path, got %T", diags.Errors()[0])
+	}
+	wantErrPath := path.Root("properties").AtName("location")
+	if !errWithPath.Path().Equal(wantErrPath) {
+		t.Fatalf("got error path %v, want %v", errWithPath.Path(), wantErrPath)
 	}
 }
 

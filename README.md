@@ -98,13 +98,18 @@ Each resource lifecycle hook invokes the agent CLI directly with a JSON envelope
    terraform apply create.tfplan
    ```
 
-## Fast-Path Deterministic `ReadResource`
+## Fast-Path Execution & Learned Context Cache
 
-When the agent succeeds on `Create`, `Update`, or `Read`, it may return an optional `fast_path.read_command` — a shell-free `argv` template referencing `{{id}}`, `{{parent_id}}`, `{{properties.<key>}}`, `{{output.<key>}}`, and/or `{{settings.<key>}}` (for example `["az", "group", "show", "--name", "{{properties.name}}", "--subscription", "{{settings.subscription_id}}", "-o", "json"]`).
+Each `(provider_context, kind)` pair maintains a local, concurrency-safe cache under `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` (override with `TF_AI_CACHE_DIR=/path`, or disable with `TF_AI_CACHE_DIR=off`). Cache updates use a per-key mutex, file lock (`flock`), read-merge-write, and atomic rename so parallel resources never clobber each other.
 
-- Cached locally per `(provider_context, kind)` under `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` (override with `TF_AI_CACHE_DIR=/path`, or disable with `TF_AI_CACHE_DIR=off`).
-- On subsequent `ReadResource` refreshes, the provider substitutes `{{id}}` directly into `argv` (no shell) and runs the command in ~0.2–0.3s.
-- Only exit `0` + a valid JSON object on stdout uses the fast path. **Any non-zero exit (including 404s, expired auth, or CLI errors) or invalid JSON falls back to the agent** to verify absence or self-heal.
+As operations succeed, the agent lazily populates `fast_path` fields:
+
+- **`read_command`**: shell-free `argv` template (using `{{id}}`, `{{parent_id}}`, `{{properties.<key>}}`, `{{output.<key>}}`, `{{settings.<key>}}`) used to execute `ReadResource` directly (~0.2–0.3s, 0 LLM calls). Only exit `0` + a valid JSON object uses the fast path.
+- **`delete_command`**: shell-free `argv` template for `Delete` (verified absent via `read_command` with brief polling when available).
+- **`immutable_paths` & `known_keys`**: validated property paths used to evaluate `PlanResourceChange` locally in 0ms when all configured keys are already known (unseen keys always fall back to the agent).
+- **`notes`**: compact platform notes (working API version, ID/payload shape, CLI syntax) injected via `fast_path_context.cached` on subsequent LLM calls for the same `kind` to skip discovery turns.
+
+**Automatic fallback & self-healing:** any fast-path failure (404, expired auth, async delete still in progress, CLI error, or invalid output) falls back to the agent with `fast_path_context.fallback_error`, allowing the agent to inspect live state, recover, and update the cached recipe.
 
 ## Observability (`TF_LOG`)
 

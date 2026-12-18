@@ -28,11 +28,45 @@ type ProviderContext struct {
 	Instructions string          `json:"instructions,omitempty"`
 }
 
+// FastPath carries learned deterministic execution templates and compact
+// platform context for a (provider_context, kind) pair.
+type FastPath struct {
+	// ReadCommand is a shell-free argv template referencing at least one
+	// instance placeholder ({{id}}, {{properties.<path>}}, or {{output.<path>}})
+	// that prints the full state-safe remote JSON object on exit 0.
+	ReadCommand []string `json:"read_command,omitempty"`
+
+	// DeleteCommand is a shell-free argv template referencing at least one
+	// instance placeholder that deletes the remote object on exit 0.
+	DeleteCommand []string `json:"delete_command,omitempty"`
+
+	// ImmutablePaths lists property paths (at least 2 steps, starting with
+	// "properties") whose modification on an existing object requires replacement.
+	ImmutablePaths []AttributePath `json:"immutable_paths,omitempty"`
+
+	// KnownKeys lists validated property paths (at least 2 steps, starting with
+	// "properties"). PlanResourceChange fast-path runs only when every configured
+	// property key is covered by KnownKeys or ImmutablePaths.
+	KnownKeys []AttributePath `json:"known_keys,omitempty"`
+
+	// Notes holds compact, non-secret learned platform notes (API version,
+	// working commands, ID/body format) passed to future LLM calls for this kind.
+	Notes string `json:"notes,omitempty"`
+}
+
+// FastPathContext provides previously learned fast-path data to the agent and,
+// on fallback, explains why the fast path failed so the agent can self-heal.
+type FastPathContext struct {
+	Cached        *FastPath `json:"cached,omitempty"`
+	FallbackError string    `json:"fallback_error,omitempty"`
+}
+
 // Envelope is the JSON payload sent to the agent for a single protocol v6 RPC.
 type Envelope struct {
 	ProtocolVersion int                 `json:"protocol_version"`
 	Method          string              `json:"method"`
 	ProviderContext ProviderContext     `json:"provider_context"`
+	FastPathContext *FastPathContext    `json:"fast_path_context,omitempty"`
 	Request         any                 `json:"request"`
 	UnknownPaths    map[string][]string `json:"unknown_paths,omitempty"`
 }
@@ -116,10 +150,11 @@ func (p AttributePath) ToFrameworkPath() (path.Path, bool) {
 
 // Diagnostic mirrors tfprotov6.Diagnostic.
 type Diagnostic struct {
-	Severity  string        `json:"severity"` // "ERROR" or "WARNING"
-	Summary   string        `json:"summary"`
-	Detail    string        `json:"detail,omitempty"`
-	Attribute AttributePath `json:"attribute,omitempty"`
+	Severity      string        `json:"severity"` // "ERROR" or "WARNING"
+	Summary       string        `json:"summary"`
+	Detail        string        `json:"detail,omitempty"`
+	Attribute     AttributePath `json:"attribute,omitempty"`
+	AttributePath AttributePath `json:"attribute_path,omitempty"`
 }
 
 // AppendDiagnostics validates and appends protocol diagnostics to Framework diagnostics.
@@ -130,7 +165,11 @@ func AppendDiagnostics(dst *diag.Diagnostics, src []Diagnostic) {
 			dst.AddError("Invalid agent diagnostic", "Agent returned a diagnostic with an empty summary.")
 			return
 		}
-		attrPath, hasPath := d.Attribute.ToFrameworkPath()
+		ap := d.Attribute
+		if len(ap) == 0 {
+			ap = d.AttributePath
+		}
+		attrPath, hasPath := ap.ToFrameworkPath()
 		switch strings.ToUpper(strings.TrimSpace(d.Severity)) {
 		case "ERROR":
 			if hasPath {
@@ -155,17 +194,8 @@ func AppendDiagnostics(dst *diag.Diagnostics, src []Diagnostic) {
 type PlanResourceChangeResponse struct {
 	PlannedState    json.RawMessage `json:"planned_state,omitempty"`
 	RequiresReplace []AttributePath `json:"requires_replace,omitempty"`
+	FastPath        *FastPath       `json:"fast_path,omitempty"`
 	Diagnostics     []Diagnostic    `json:"diagnostics,omitempty"`
-}
-
-// FastPath carries optional deterministic execution templates learned by the
-// agent so subsequent operations can skip LLM invocations on the happy path.
-type FastPath struct {
-	// ReadCommand is a shell-free argv template referencing at least one
-	// instance placeholder ({{id}}, {{properties.<path>}}, or {{output.<path>}})
-	// and optional {{settings.<path>}} placeholders. On exit 0, stdout must be
-	// the full state-safe remote JSON object matching new_state.output.
-	ReadCommand []string `json:"read_command,omitempty"`
 }
 
 // ReadResourceResponse mirrors tfprotov6.ReadResourceResponse.
