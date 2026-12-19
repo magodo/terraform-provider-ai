@@ -110,6 +110,7 @@ func TestDataSourceFastPathRead(t *testing.T) {
 			Agent:        agentObj,
 			Settings:     settings,
 			Instructions: types.StringNull(),
+			FastPath:     types.BoolValue(true),
 		},
 	}
 	ds := &aiDataSource{cfg: pcfg}
@@ -202,6 +203,16 @@ func TestDataSourceFastPathRead(t *testing.T) {
 		}
 		if m.ID.ValueString() != "acct-1" {
 			t.Fatalf("got ID %q, want acct-1", m.ID.ValueString())
+		}
+	})
+
+	t.Run("data source fast_path=false overrides provider fast_path=true", func(t *testing.T) {
+		m := dataSourceModel{
+			Kind:     types.StringValue("local/account"),
+			FastPath: types.BoolValue(false),
+		}
+		if fb, handled := ds.tryFastPathRead(ctx, &m); handled || fb != "" {
+			t.Fatalf("expected fast_path=false override to skip fast-path, got handled=%v fb=%q", handled, fb)
 		}
 	})
 

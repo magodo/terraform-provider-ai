@@ -42,6 +42,7 @@ type dataSourceModel struct {
 	Kind     types.String  `tfsdk:"kind"`
 	Query    types.Dynamic `tfsdk:"query"`
 	Output   types.Dynamic `tfsdk:"output"`
+	FastPath types.Bool    `tfsdk:"fast_path"`
 }
 
 func aiDataSourceSchema() schema.Schema {
@@ -68,6 +69,10 @@ func aiDataSourceSchema() schema.Schema {
 			"output": schema.DynamicAttribute{
 				Computed:    true,
 				Description: "Full state-safe remote API representation observed by the agent.",
+			},
+			"fast_path": schema.BoolAttribute{
+				Optional:    true,
+				Description: "Enable or disable deterministic fast-path caching for this data source (overrides provider fast_path; defaults to false).",
 			},
 		},
 	}
@@ -108,10 +113,15 @@ func (d *aiDataSource) Read(ctx context.Context, req datasource.ReadRequest, res
 		return
 	}
 
-	fallbackErr, handled := d.tryFastPathRead(ctx, &cfg)
-	if handled {
-		resp.Diagnostics.Append(resp.State.Set(ctx, &cfg)...)
-		return
+	fpEnabled := d.cfg.fastPathEnabled(cfg.FastPath)
+	var fallbackErr string
+	if fpEnabled {
+		var handled bool
+		fallbackErr, handled = d.tryFastPathRead(ctx, &cfg)
+		if handled {
+			resp.Diagnostics.Append(resp.State.Set(ctx, &cfg)...)
+			return
+		}
 	}
 
 	schemaType := aiDataSourceSchema().Type()
@@ -130,6 +140,7 @@ func (d *aiDataSource) Read(ctx context.Context, req datasource.ReadRequest, res
 		},
 		nonEmptyUnknowns(map[string][]string{"config": cfgUnknown}),
 		&cfg,
+		fpEnabled,
 		fallbackErr,
 		&agentResp,
 		&resp.Diagnostics,
@@ -160,7 +171,9 @@ func (d *aiDataSource) Read(ctx context.Context, req datasource.ReadRequest, res
 	cfg.ID = types.StringValue(ds.ID)
 	cfg.Output = outVal
 	resp.Diagnostics.Append(resp.State.Set(ctx, &cfg)...)
-	d.cacheFastPath(ctx, cacheKey, agentResp.FastPath, queryJSON)
+	if fpEnabled {
+		d.cacheFastPath(ctx, cacheKey, agentResp.FastPath, queryJSON)
+	}
 }
 
 // dataFastPathKind builds a cache key that distinguishes data source lookups
@@ -180,7 +193,7 @@ func dataFastPathKind(cfg *dataSourceModel, queryJSON json.RawMessage) string {
 }
 
 func (d *aiDataSource) tryFastPathRead(ctx context.Context, cfg *dataSourceModel) (fallbackErr string, handled bool) {
-	if d.cfg == nil {
+	if d.cfg == nil || !d.cfg.fastPathEnabled(cfg.FastPath) {
 		return "", false
 	}
 	pctx, err := d.cfg.buildPromptContext()
@@ -299,6 +312,7 @@ func (d *aiDataSource) invokeRPC(
 	request protocol.ReadDataSourceRequest,
 	unknownPaths map[string][]string,
 	cfg *dataSourceModel,
+	fpEnabled bool,
 	fallbackErr string,
 	out *protocol.ReadDataSourceResponse,
 	diags *diag.Diagnostics,
@@ -322,7 +336,7 @@ func (d *aiDataSource) invokeRPC(
 
 	var fpCtx *protocol.FastPathContext
 	kind := cfg.Kind.ValueString()
-	if kind != "" {
+	if fpEnabled && kind != "" {
 		queryJSON, _ := dynamic.ToJSON(cfg.Query)
 		cached, hasCached := loadFastPathEntry(pctx, dataFastPathKind(cfg, queryJSON))
 		if !hasCached {
@@ -343,6 +357,7 @@ func (d *aiDataSource) invokeRPC(
 		FastPathContext: fpCtx,
 		Request:         request,
 		UnknownPaths:    unknownPaths,
+		EnableFastPath:  fpEnabled,
 	}
 
 	if err := agent.Invoke(ctx, agentCfg, env, out); err != nil {

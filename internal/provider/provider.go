@@ -53,6 +53,10 @@ func (p *aiProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *p
 				Optional:    true,
 				Description: "Optional additional prompt instructions applied to every resource managed by this provider.",
 			},
+			"fast_path": schema.BoolAttribute{
+				Optional:    true,
+				Description: "Enable deterministic fast-path caching for resources and data sources by default (defaults to false; overridden by resource/data source fast_path).",
+			},
 		},
 		Blocks: map[string]schema.Block{
 			"agent": schema.SingleNestedBlock{
@@ -89,6 +93,7 @@ type providerModel struct {
 	Agent        types.Object  `tfsdk:"agent"`
 	Settings     types.Dynamic `tfsdk:"settings"`
 	Instructions types.String  `tfsdk:"instructions"`
+	FastPath     types.Bool    `tfsdk:"fast_path"`
 }
 
 type agentModel struct {
@@ -159,10 +164,23 @@ func (c *providerConfig) contextKnown() bool {
 	if !dynamic.IsFullyKnown(c.model.Settings) {
 		return false
 	}
-	if c.model.Instructions.IsUnknown() {
+	if c.model.Instructions.IsUnknown() || c.model.FastPath.IsUnknown() {
 		return false
 	}
 	return true
+}
+
+// fastPathEnabled resolves the effective fast-path setting. A known, non-null
+// override on the resource or data source takes priority over the provider
+// setting; defaults to false when unset at both levels.
+func (c *providerConfig) fastPathEnabled(override types.Bool) bool {
+	if !override.IsNull() && !override.IsUnknown() {
+		return override.ValueBool()
+	}
+	if c != nil && !c.model.FastPath.IsNull() && !c.model.FastPath.IsUnknown() {
+		return c.model.FastPath.ValueBool()
+	}
+	return false
 }
 
 func (c *providerConfig) agentConfig(ctx context.Context) (agent.Config, error) {

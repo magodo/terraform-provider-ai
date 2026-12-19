@@ -86,6 +86,10 @@ type Envelope struct {
 	FastPathContext *FastPathContext    `json:"fast_path_context,omitempty"`
 	Request         any                 `json:"request"`
 	UnknownPaths    map[string][]string `json:"unknown_paths,omitempty"`
+
+	// EnableFastPath controls whether the prompt instructs the agent to emit
+	// fast_path metadata. Not serialized in the JSON envelope.
+	EnableFastPath bool `json:"-"`
 }
 
 // PlanResourceChangeRequest mirrors tfprotov6.PlanResourceChangeRequest.

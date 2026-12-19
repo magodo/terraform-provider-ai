@@ -26,6 +26,7 @@ func TestEncodeResourceValueWithUnknowns(t *testing.T) {
 		"parent_id": tftypes.NewValue(tftypes.String, "/subscriptions/sub-1"),
 		"kind":      tftypes.NewValue(tftypes.String, "demo/item"),
 		"output":    tftypes.NewValue(tftypes.DynamicPseudoType, tftypes.UnknownValue),
+		"fast_path": tftypes.NewValue(tftypes.Bool, nil),
 		"properties": tftypes.NewValue(propsType, map[string]tftypes.Value{
 			"name":     tftypes.NewValue(tftypes.String, "docs"),
 			"endpoint": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),

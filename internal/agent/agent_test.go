@@ -44,6 +44,31 @@ func TestPrepareCommand(t *testing.T) {
 	}
 }
 
+func TestBuildPromptFastPathToggle(t *testing.T) {
+	base := protocol.Envelope{
+		ProtocolVersion: protocol.ProtocolVersion,
+		Method:          protocol.MethodReadResource,
+		Request:         protocol.ReadResourceRequest{TypeName: "ai_resource", CurrentState: json.RawMessage(`{"id":"1"}`)},
+	}
+
+	disabledPrompt, err := BuildPrompt(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(disabledPrompt), "fast_path") {
+		t.Fatalf("expected fast_path omitted when EnableFastPath=false, got:\n%s", disabledPrompt)
+	}
+
+	base.EnableFastPath = true
+	enabledPrompt, err := BuildPrompt(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(enabledPrompt), "fast_path") {
+		t.Fatalf("expected fast_path included when EnableFastPath=true, got:\n%s", enabledPrompt)
+	}
+}
+
 func TestExtractJSONObject(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -32,12 +32,16 @@ provider "ai" {
 
   # Optional extra guidance shared by every resource under this provider alias.
   instructions = "Use the local az CLI with settings.connection_string."
+
+  # Optional: enable fast-path caching by default (defaults to false; overridden by resource/data source fast_path).
+  # fast_path = true
 }
 ```
 
 - **`agent` (required block)**: configures the headless agent CLI via `path` (executable name on `PATH` or filesystem path) and optional `args`. The prompt is sent on stdin by default, or substituted wherever `{{prompt}}` appears in `args`. The CLI must print a single JSON response object (optionally in a markdown code fence) to stdout.
 - **`settings` (optional dynamic)**: arbitrary provider context (platform, scope, auth, conventions, etc.) passed in the prompt to every resource operation.
 - **`instructions` (optional string)**: additional prompt instructions applied to every resource.
+- **`fast_path` (optional bool, default `false`)**: enables deterministic fast-path caching for resources and data sources under this provider alias unless overridden at the resource or data source level.
 
 ## Resource Schema (`ai_resource`)
 
@@ -58,6 +62,7 @@ resource "ai_resource" "docs" {
 - **`properties` (required dynamic)**: desired values of the fields Terraform manages. Removing a key relinquishes ownership without resetting the remote setting.
 - **`id` (computed string)**: stable remote identifier recorded on create and reused for read/update/delete.
 - **`output` (computed dynamic)**: full state-safe remote API model observed by the agent, including unmanaged fields.
+- **`fast_path` (optional bool)**: overrides the provider’s `fast_path` setting for this resource.
 
 Dynamic value conversion and managed-field masking use [`github.com/magodo/terraform-plugin-framework-helper`](https://github.com/magodo/terraform-plugin-framework-helper).
 
@@ -85,6 +90,7 @@ data "ai_resource" "existing_vnet" {
 - **`parent_id` (optional string)**: parent scope or container for the lookup.
 - **`query` (optional dynamic)**: lookup parameters or filters identifying the remote object.
 - **`output` (computed dynamic)**: full state-safe remote API representation (object or array) observed by the agent.
+- **`fast_path` (optional bool)**: overrides the provider’s `fast_path` setting for this data source.
 
 ## Protocol v6 Agent Contract
 
@@ -126,7 +132,9 @@ Each resource and data source lifecycle hook invokes the agent CLI directly with
 
 ## Fast-Path Execution & Learned Context Cache
 
-Each `(provider_context, kind)` pair maintains a local, concurrency-safe cache under `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` (override with `TF_AI_CACHE_DIR=/path`, or disable with `TF_AI_CACHE_DIR=off`). Cache updates use a per-key mutex, file lock (`flock`), read-merge-write, and atomic rename so parallel resources never clobber each other.
+Fast-path caching is **disabled by default**. Enable it with `fast_path = true` at the provider, resource, or data source level (lower level takes priority).
+
+When enabled, each `(provider_context, kind)` pair (and query shape for data sources) maintains a local, concurrency-safe cache under `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` (override with `TF_AI_CACHE_DIR=/path`, or disable globally with `TF_AI_CACHE_DIR=off`). Cache updates use a per-key mutex, file lock (`flock`), read-merge-write, and atomic rename so parallel resources never clobber each other.
 
 As operations succeed, the agent lazily populates `fast_path` fields:
 

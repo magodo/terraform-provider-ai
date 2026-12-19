@@ -129,11 +129,36 @@ func TestParseResourceStateValidation(t *testing.T) {
 	}
 }
 
+func TestFastPathTogglePrecedence(t *testing.T) {
+	tests := []struct {
+		name     string
+		provider types.Bool
+		override types.Bool
+		want     bool
+	}{
+		{"default disabled", types.BoolNull(), types.BoolNull(), false},
+		{"provider enabled", types.BoolValue(true), types.BoolNull(), true},
+		{"provider disabled", types.BoolValue(false), types.BoolNull(), false},
+		{"lower level enables over default", types.BoolNull(), types.BoolValue(true), true},
+		{"lower level enables over provider false", types.BoolValue(false), types.BoolValue(true), true},
+		{"lower level disables over provider true", types.BoolValue(true), types.BoolValue(false), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &providerConfig{model: providerModel{FastPath: tt.provider}}
+			if got := cfg.fastPathEnabled(tt.override); got != tt.want {
+				t.Fatalf("fastPathEnabled(%v) with provider=%v: got %v, want %v", tt.override, tt.provider, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestInvokeRPCWithoutConfiguredProvider(t *testing.T) {
 	r := &aiResource{}
 	var diags diag.Diagnostics
 	var out protocol.ReadResourceResponse
-	r.invokeRPC(t.Context(), protocol.MethodReadResource, protocol.ReadResourceRequest{}, nil, "demo/doc", "", &out, &diags)
+	r.invokeRPC(t.Context(), protocol.MethodReadResource, protocol.ReadResourceRequest{}, nil, "demo/doc", false, "", &out, &diags)
 	if !diags.HasError() {
 		t.Fatal("expected error diagnostic when provider is not configured")
 	}

@@ -332,6 +332,7 @@ func TestTryFastPathReadAndDelete(t *testing.T) {
 				Agent:        agentObj,
 				Settings:     settings,
 				Instructions: types.StringNull(),
+				FastPath:     types.BoolValue(true),
 			},
 		},
 	}
@@ -371,6 +372,13 @@ func TestTryFastPathReadAndDelete(t *testing.T) {
 	}
 	if string(gotPropsJSON) != `{"location":"westus","name":"rg-demo","tags":{"env":"prod"}}` {
 		t.Fatalf("unexpected projected properties: %s", gotPropsJSON)
+	}
+
+	// Fast-path disabled at resource level overrides provider fast_path = true.
+	disabledState := state
+	disabledState.FastPath = types.BoolValue(false)
+	if fb, handled := r.tryFastPathRead(ctx, &disabledState, mask); handled || fb != "" {
+		t.Fatalf("expected resource fast_path=false to disable fast-path, got handled=%v fb=%q", handled, fb)
 	}
 
 	// Fast-path delete removes the file and confirms absence via read_command.
@@ -435,6 +443,7 @@ elif op == "read":
 				Agent:        agentObj,
 				Settings:     settings,
 				Instructions: types.StringNull(),
+				FastPath:     types.BoolValue(true),
 			},
 		},
 	}
