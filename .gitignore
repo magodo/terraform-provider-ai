@@ -1,8 +1,6 @@
 /bin/
 /terraform-provider-ai
-.terraform/
+.terraform*
 *.tfstate
 *.tfstate.*
 *.tfplan
-crash*.log
-/examples/local-file/document.json

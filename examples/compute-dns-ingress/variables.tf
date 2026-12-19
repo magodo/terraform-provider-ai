@@ -25,7 +25,7 @@ variable "agent_path" {
 variable "agent_args" {
   description = "CLI arguments passed to the headless agent."
   type        = list(string)
-  default     = ["--print", "--no-session", "--thinking", "low"]
+  default     = ["--print", "--no-session"]
 }
 
 variable "fast_path" {
