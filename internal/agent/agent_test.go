@@ -67,6 +67,18 @@ func TestBuildPromptFastPathToggle(t *testing.T) {
 	if !strings.Contains(string(enabledPrompt), "fast_path") {
 		t.Fatalf("expected fast_path included when EnableFastPath=true, got:\n%s", enabledPrompt)
 	}
+	if strings.Contains(string(enabledPrompt), "Flexible properties mode") {
+		t.Fatalf("expected flexible properties omitted when FlexibleProperties=false, got:\n%s", enabledPrompt)
+	}
+
+	base.FlexibleProperties = true
+	flexPrompt, err := BuildPrompt(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(flexPrompt), "Flexible properties mode") {
+		t.Fatalf("expected flexible properties included when FlexibleProperties=true, got:\n%s", flexPrompt)
+	}
 }
 
 func TestExtractJSONObject(t *testing.T) {

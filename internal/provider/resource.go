@@ -44,13 +44,14 @@ type aiResource struct {
 }
 
 type resourceModel struct {
-	ID         types.String  `tfsdk:"id"`
-	ParentID   types.String  `tfsdk:"parent_id"`
-	Kind       types.String  `tfsdk:"kind"`
-	Properties types.Dynamic `tfsdk:"properties"`
-	Output     types.Dynamic `tfsdk:"output"`
-	Prompt     types.String  `tfsdk:"prompt"`
-	FastPath   types.Bool    `tfsdk:"fast_path"`
+	ID                 types.String  `tfsdk:"id"`
+	ParentID           types.String  `tfsdk:"parent_id"`
+	Kind               types.String  `tfsdk:"kind"`
+	Properties         types.Dynamic `tfsdk:"properties"`
+	Output             types.Dynamic `tfsdk:"output"`
+	Prompt             types.String  `tfsdk:"prompt"`
+	FastPath           types.Bool    `tfsdk:"fast_path"`
+	FlexibleProperties types.Bool    `tfsdk:"flexible_properties"`
 }
 
 func aiResourceSchema() schema.Schema {
@@ -93,6 +94,10 @@ func aiResourceSchema() schema.Schema {
 			"fast_path": schema.BoolAttribute{
 				Optional:    true,
 				Description: "Enable or disable deterministic fast-path caching for this resource (overrides provider fast_path; defaults to false).",
+			},
+			"flexible_properties": schema.BoolAttribute{
+				Optional:    true,
+				Description: "Allow user-defined property naming/structure mapped by the agent via new_state.properties (overrides provider flexible_properties; defaults to false, meaning strict exact-key projection from new_state.output).",
 			},
 		},
 	}
@@ -203,6 +208,7 @@ func (r *aiResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 		plan.Kind.ValueString(),
 		plan.Prompt.ValueString(),
 		fpEnabled,
+		r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties),
 		"",
 		"",
 		&agentResp,
@@ -267,6 +273,7 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 	}
 
 	fpEnabled := r.cfg.fastPathEnabled(state.FastPath)
+	flexEnabled := r.cfg.flexiblePropertiesEnabled(state.FlexibleProperties)
 	var fallbackErr string
 	if fpEnabled {
 		var handled bool
@@ -297,6 +304,7 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		state.Kind.ValueString(),
 		state.Prompt.ValueString(),
 		fpEnabled,
+		flexEnabled,
 		fallbackErr,
 		"",
 		&agentResp,
@@ -321,7 +329,7 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		return
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, state.Properties, mask, rs.Properties, rs.Output)
+	managed, fullOutput, err := decodeObservation(ctx, state.Properties, mask, optionalAgentProps(flexEnabled, rs.Properties), rs.Output)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ReadResource output", err.Error())
 		return
@@ -474,13 +482,14 @@ func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel,
 		"duration_ms": time.Since(start).Milliseconds(),
 	})
 	return resourceModel{
-		ID:         types.StringValue(id),
-		ParentID:   plan.ParentID,
-		Kind:       plan.Kind,
-		Properties: managed,
-		Output:     fullOutput,
-		Prompt:     plan.Prompt,
-		FastPath:   plan.FastPath,
+		ID:                 types.StringValue(id),
+		ParentID:           plan.ParentID,
+		Kind:               plan.Kind,
+		Properties:         managed,
+		Output:             fullOutput,
+		Prompt:             plan.Prompt,
+		FastPath:           plan.FastPath,
+		FlexibleProperties: plan.FlexibleProperties,
 	}, "", true
 }
 
@@ -542,13 +551,14 @@ func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourc
 		"duration_ms": time.Since(start).Milliseconds(),
 	})
 	return resourceModel{
-		ID:         prior.ID,
-		ParentID:   plan.ParentID,
-		Kind:       plan.Kind,
-		Properties: managed,
-		Output:     fullOutput,
-		Prompt:     plan.Prompt,
-		FastPath:   plan.FastPath,
+		ID:                 prior.ID,
+		ParentID:           plan.ParentID,
+		Kind:               plan.Kind,
+		Properties:         managed,
+		Output:             fullOutput,
+		Prompt:             plan.Prompt,
+		FastPath:           plan.FastPath,
+		FlexibleProperties: plan.FlexibleProperties,
 	}, "", true
 }
 
@@ -611,6 +621,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 	}
 
 	fpEnabled := r.cfg.fastPathEnabled(plan.FastPath)
+	flexEnabled := r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties)
 	var fallbackErr string
 	if fpEnabled {
 		var created resourceModel
@@ -623,7 +634,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		}
 	}
 
-	agentResp, ok := r.invokeApply(ctx, tftypes.Value{}, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, fallbackErr, "", &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, tftypes.Value{}, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, fallbackErr, "", &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -634,18 +645,19 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		return
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, rs.Properties, rs.Output)
+	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, optionalAgentProps(flexEnabled, rs.Properties), rs.Output)
 	if err != nil {
 		// Record the newly created ID even if output decoding failed so a retry
 		// does not create a duplicate remote object.
 		partial := resourceModel{
-			ID:         types.StringValue(rs.ID),
-			ParentID:   plan.ParentID,
-			Kind:       plan.Kind,
-			Properties: plan.Properties,
-			Output:     types.DynamicNull(),
-			Prompt:     plan.Prompt,
-			FastPath:   plan.FastPath,
+			ID:                 types.StringValue(rs.ID),
+			ParentID:           plan.ParentID,
+			Kind:               plan.Kind,
+			Properties:         plan.Properties,
+			Output:             types.DynamicNull(),
+			Prompt:             plan.Prompt,
+			FastPath:           plan.FastPath,
+			FlexibleProperties: plan.FlexibleProperties,
 		}
 		resp.Diagnostics.Append(resp.State.Set(ctx, &partial)...)
 		resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
@@ -654,13 +666,14 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 	}
 
 	newState := resourceModel{
-		ID:         types.StringValue(rs.ID),
-		ParentID:   plan.ParentID,
-		Kind:       plan.Kind,
-		Properties: managed,
-		Output:     fullOutput,
-		Prompt:     plan.Prompt,
-		FastPath:   plan.FastPath,
+		ID:                 types.StringValue(rs.ID),
+		ParentID:           plan.ParentID,
+		Kind:               plan.Kind,
+		Properties:         managed,
+		Output:             fullOutput,
+		Prompt:             plan.Prompt,
+		FastPath:           plan.FastPath,
+		FlexibleProperties: plan.FlexibleProperties,
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &newState)...)
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
@@ -672,7 +685,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 			"id":       rs.ID,
 			"mismatch": mismatch,
 		})
-		if reconciled, recResp, ok := r.reconcileApply(ctx, resp.State.Raw, req.Plan.Raw, req.Config.Raw, &plan, rs.ID, mask, fpEnabled, mismatch, &resp.Diagnostics); ok {
+		if reconciled, recResp, ok := r.reconcileApply(ctx, resp.State.Raw, req.Plan.Raw, req.Config.Raw, &plan, rs.ID, mask, fpEnabled, flexEnabled, mismatch, &resp.Diagnostics); ok {
 			newState = reconciled
 			agentResp = recResp
 			managed = reconciled.Properties
@@ -719,15 +732,20 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 	// If the user only removed keys from properties (relinquished ownership)
 	// and all remaining configured fields already match the observed output,
 	// update Terraform state and mask without issuing any remote write.
-	if matchesObservedOutput(ctx, plan.Properties, prior.Output) {
+	// If the user only removed keys from properties (relinquished ownership)
+	// or flipped local toggles (prompt/fast_path/flexible_properties) and all
+	// remaining configured fields already match the observed output, update
+	// Terraform state and mask without issuing any remote write.
+	if matchesObservedOutput(ctx, plan.Properties, prior.Output) || plan.Properties.Equal(prior.Properties) {
 		updated := resourceModel{
-			ID:         prior.ID,
-			ParentID:   plan.ParentID,
-			Kind:       plan.Kind,
-			Properties: plan.Properties,
-			Output:     prior.Output,
-			Prompt:     plan.Prompt,
-			FastPath:   plan.FastPath,
+			ID:                 prior.ID,
+			ParentID:           plan.ParentID,
+			Kind:               plan.Kind,
+			Properties:         plan.Properties,
+			Output:             prior.Output,
+			Prompt:             plan.Prompt,
+			FastPath:           plan.FastPath,
+			FlexibleProperties: plan.FlexibleProperties,
 		}
 		resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
 		resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
@@ -735,6 +753,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 	}
 
 	fpEnabled := r.cfg.fastPathEnabled(plan.FastPath)
+	flexEnabled := r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties)
 	var fallbackErr string
 	if fpEnabled {
 		var fastUpdated resourceModel
@@ -747,7 +766,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		}
 	}
 
-	agentResp, ok := r.invokeApply(ctx, req.State.Raw, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, fallbackErr, "", &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, req.State.Raw, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, fallbackErr, "", &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -758,20 +777,21 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		return
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, rs.Properties, rs.Output)
+	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, optionalAgentProps(flexEnabled, rs.Properties), rs.Output)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ApplyResourceChange output", err.Error())
 		return
 	}
 
 	updated := resourceModel{
-		ID:         types.StringValue(rs.ID),
-		ParentID:   plan.ParentID,
-		Kind:       plan.Kind,
-		Properties: managed,
-		Output:     fullOutput,
-		Prompt:     plan.Prompt,
-		FastPath:   plan.FastPath,
+		ID:                 types.StringValue(rs.ID),
+		ParentID:           plan.ParentID,
+		Kind:               plan.Kind,
+		Properties:         managed,
+		Output:             fullOutput,
+		Prompt:             plan.Prompt,
+		FastPath:           plan.FastPath,
+		FlexibleProperties: plan.FlexibleProperties,
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
@@ -783,7 +803,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 			"id":       rs.ID,
 			"mismatch": mismatch,
 		})
-		if reconciled, recResp, ok := r.reconcileApply(ctx, resp.State.Raw, req.Plan.Raw, req.Config.Raw, &plan, rs.ID, mask, fpEnabled, mismatch, &resp.Diagnostics); ok {
+		if reconciled, recResp, ok := r.reconcileApply(ctx, resp.State.Raw, req.Plan.Raw, req.Config.Raw, &plan, rs.ID, mask, fpEnabled, flexEnabled, mismatch, &resp.Diagnostics); ok {
 			updated = reconciled
 			agentResp = recResp
 			managed = reconciled.Properties
@@ -814,7 +834,7 @@ func (r *aiResource) reconcileApply(
 	plan *resourceModel,
 	existingID string,
 	mask json.RawMessage,
-	fpEnabled bool,
+	fpEnabled, flexEnabled bool,
 	mismatch string,
 	diags *diag.Diagnostics,
 ) (resourceModel, protocol.ApplyResourceChangeResponse, bool) {
@@ -824,7 +844,7 @@ func (r *aiResource) reconcileApply(
 		existingID, mismatch,
 	)
 
-	recResp, ok := r.invokeApply(ctx, observedStateRaw, plannedRaw, configRaw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, "", feedback, diags)
+	recResp, ok := r.invokeApply(ctx, observedStateRaw, plannedRaw, configRaw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, "", feedback, diags)
 	if !ok {
 		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false
 	}
@@ -835,21 +855,29 @@ func (r *aiResource) reconcileApply(
 		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, rs.Properties, rs.Output)
+	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, optionalAgentProps(flexEnabled, rs.Properties), rs.Output)
 	if err != nil {
 		diags.AddError("Invalid reconciliation output", err.Error())
 		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false
 	}
 
 	return resourceModel{
-		ID:         types.StringValue(rs.ID),
-		ParentID:   plan.ParentID,
-		Kind:       plan.Kind,
-		Properties: managed,
-		Output:     fullOutput,
-		Prompt:     plan.Prompt,
-		FastPath:   plan.FastPath,
+		ID:                 types.StringValue(rs.ID),
+		ParentID:           plan.ParentID,
+		Kind:               plan.Kind,
+		Properties:         managed,
+		Output:             fullOutput,
+		Prompt:             plan.Prompt,
+		FastPath:           plan.FastPath,
+		FlexibleProperties: plan.FlexibleProperties,
 	}, recResp, true
+}
+
+func optionalAgentProps(flexEnabled bool, props json.RawMessage) json.RawMessage {
+	if !flexEnabled {
+		return nil
+	}
+	return props
 }
 
 func (r *aiResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -874,7 +902,7 @@ func (r *aiResource) Delete(ctx context.Context, req resource.DeleteRequest, res
 		}
 	}
 
-	agentResp, ok := r.invokeApply(ctx, req.State.Raw, tftypes.Value{}, tftypes.Value{}, state.Kind.ValueString(), state.Prompt.ValueString(), fpEnabled, fallbackErr, "", &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, req.State.Raw, tftypes.Value{}, tftypes.Value{}, state.Kind.ValueString(), state.Prompt.ValueString(), fpEnabled, false, fallbackErr, "", &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -896,7 +924,7 @@ func (r *aiResource) invokeApply(
 	ctx context.Context,
 	priorRaw, plannedRaw, configRaw tftypes.Value,
 	kind, prompt string,
-	fpEnabled bool,
+	fpEnabled, flexEnabled bool,
 	fallbackErr, feedback string,
 	diags *diag.Diagnostics,
 ) (protocol.ApplyResourceChangeResponse, bool) {
@@ -936,6 +964,7 @@ func (r *aiResource) invokeApply(
 		kind,
 		prompt,
 		fpEnabled,
+		flexEnabled,
 		fallbackErr,
 		feedback,
 		&agentResp,
@@ -954,7 +983,7 @@ func (r *aiResource) invokeRPC(
 	request any,
 	unknownPaths map[string][]string,
 	kind, prompt string,
-	fpEnabled bool,
+	fpEnabled, flexEnabled bool,
 	fallbackErr, feedback string,
 	out any,
 	diags *diag.Diagnostics,
@@ -988,14 +1017,15 @@ func (r *aiResource) invokeRPC(
 	}
 
 	env := protocol.Envelope{
-		ProtocolVersion: protocol.ProtocolVersion,
-		Method:          method,
-		ProviderContext: pctx,
-		FastPathContext: fpCtx,
-		Feedback:        feedback,
-		Request:         request,
-		UnknownPaths:    unknownPaths,
-		EnableFastPath:  fpEnabled,
+		ProtocolVersion:    protocol.ProtocolVersion,
+		Method:             method,
+		ProviderContext:    pctx,
+		FastPathContext:    fpCtx,
+		Feedback:           feedback,
+		Request:            request,
+		UnknownPaths:       unknownPaths,
+		EnableFastPath:     fpEnabled,
+		FlexibleProperties: flexEnabled,
 	}
 
 	if err := agent.Invoke(ctx, agentCfg, env, out); err != nil {

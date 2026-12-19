@@ -222,17 +222,18 @@ print(json.dumps({
 		t.Fatal(err)
 	}
 	obsRaw := tftypes.NewValue(schemaType, map[string]tftypes.Value{
-		"id":         tftypes.NewValue(tftypes.String, "/routes/auth"),
-		"parent_id":  tftypes.NewValue(tftypes.String, nil),
-		"kind":       tftypes.NewValue(tftypes.String, "demo/route"),
-		"properties": propsVal,
-		"output":     tftypes.NewValue(tftypes.DynamicPseudoType, nil),
-		"prompt":     tftypes.NewValue(tftypes.String, nil),
-		"fast_path":  tftypes.NewValue(tftypes.Bool, nil),
+		"id":                  tftypes.NewValue(tftypes.String, "/routes/auth"),
+		"parent_id":           tftypes.NewValue(tftypes.String, nil),
+		"kind":                tftypes.NewValue(tftypes.String, "demo/route"),
+		"properties":          propsVal,
+		"output":              tftypes.NewValue(tftypes.DynamicPseudoType, nil),
+		"prompt":              tftypes.NewValue(tftypes.String, nil),
+		"fast_path":           tftypes.NewValue(tftypes.Bool, nil),
+		"flexible_properties": tftypes.NewValue(tftypes.Bool, nil),
 	})
 
 	var diags diag.Diagnostics
-	reconciled, _, ok := r.reconcileApply(ctx, obsRaw, obsRaw, obsRaw, &plan, "/routes/auth", mask, false, `properties.nextHopType: planned="VirtualAppliance", observed=null`, &diags)
+	reconciled, _, ok := r.reconcileApply(ctx, obsRaw, obsRaw, obsRaw, &plan, "/routes/auth", mask, false, false, `properties.nextHopType: planned="VirtualAppliance", observed=null`, &diags)
 	if !ok || diags.HasError() {
 		t.Fatalf("expected reconciliation to succeed, ok=%v diags=%v", ok, diags)
 	}
@@ -241,11 +242,42 @@ print(json.dumps({
 	}
 }
 
+func TestFlexiblePropertiesTogglePrecedence(t *testing.T) {
+	tests := []struct {
+		name     string
+		provider types.Bool
+		override types.Bool
+		want     bool
+	}{
+		{"default strict", types.BoolNull(), types.BoolNull(), false},
+		{"provider enabled", types.BoolValue(true), types.BoolNull(), true},
+		{"provider disabled", types.BoolValue(false), types.BoolNull(), false},
+		{"resource enables over default", types.BoolNull(), types.BoolValue(true), true},
+		{"resource enables over provider false", types.BoolValue(false), types.BoolValue(true), true},
+		{"resource disables over provider true", types.BoolValue(true), types.BoolValue(false), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &providerConfig{model: providerModel{FlexibleProperties: tt.provider}}
+			if got := cfg.flexiblePropertiesEnabled(tt.override); got != tt.want {
+				t.Fatalf("flexiblePropertiesEnabled(%v) with provider=%v: got %v, want %v", tt.override, tt.provider, got, tt.want)
+			}
+		})
+	}
+	if optionalAgentProps(false, []byte(`{"a":1}`)) != nil {
+		t.Fatal("expected nil props when flexible_properties=false")
+	}
+	if string(optionalAgentProps(true, []byte(`{"a":1}`))) != `{"a":1}` {
+		t.Fatal("expected props preserved when flexible_properties=true")
+	}
+}
+
 func TestInvokeRPCWithoutConfiguredProvider(t *testing.T) {
 	r := &aiResource{}
 	var diags diag.Diagnostics
 	var out protocol.ReadResourceResponse
-	r.invokeRPC(t.Context(), protocol.MethodReadResource, protocol.ReadResourceRequest{}, nil, "demo/doc", "", false, "", "", &out, &diags)
+	r.invokeRPC(t.Context(), protocol.MethodReadResource, protocol.ReadResourceRequest{}, nil, "demo/doc", "", false, false, "", "", &out, &diags)
 	if !diags.HasError() {
 		t.Fatal("expected error diagnostic when provider is not configured")
 	}

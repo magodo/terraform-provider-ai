@@ -42,6 +42,7 @@ provider "ai" {
 - **`settings` (optional dynamic)**: arbitrary provider context (platform, scope, auth, conventions, etc.) passed in the prompt to every resource operation.
 - **`prompt` (optional string)**: additional prompt applied to every resource and data source.
 - **`fast_path` (optional bool, default `false`)**: enables deterministic fast-path caching for resources and data sources under this provider alias unless overridden at the resource or data source level.
+- **`flexible_properties` (optional bool, default `false`)**: opts in to agent-mapped `new_state.properties` (allowing user-chosen key names/structure and semantic formatting) instead of strict exact-key projection from `new_state.output`. Overridden by resource-level `flexible_properties`.
 
 ## Resource Schema (`ai_resource`)
 
@@ -64,6 +65,7 @@ resource "ai_resource" "docs" {
 - **`output` (computed dynamic)**: full state-safe remote API model observed by the agent, including unmanaged fields.
 - **`prompt` (optional string)**: per-resource prompt passed to the agent in addition to provider prompt.
 - **`fast_path` (optional bool)**: overrides the provider’s `fast_path` setting for this resource.
+- **`flexible_properties` (optional bool)**: overrides the provider’s `flexible_properties` setting for this resource (defaults to `false`, meaning strict exact-key projection from `new_state.output`).
 
 Dynamic value conversion and managed-field masking use [`github.com/magodo/terraform-plugin-framework-helper`](https://github.com/magodo/terraform-plugin-framework-helper).
 
@@ -113,7 +115,7 @@ Each resource and data source lifecycle hook invokes the agent CLI directly with
 
 - Unknown Terraform values are encoded as `null` in the request JSON and listed explicitly in `unknown_paths`.
 - Create, update, and delete all use `ApplyResourceChange` (`prior_state == null` for create, `planned_state == null` for delete, both non-null for in-place update).
-- The agent returns `new_state.properties` mapped from the live remote `output` (preserving real drift while handling casing/shape differences), and the provider enforces a key-only ownership mask stored in resource private state (`jsonset.NullifyObject`), falling back to direct `output` projection when `new_state.properties` is omitted.
+- By default (`flexible_properties = false`), the provider projects managed `properties` strictly from `new_state.output` using a key-only ownership mask stored in resource private state (`jsonset.NullifyObject`). When `flexible_properties = true` is opted in, the agent maps live remote values into `new_state.properties` and the provider still enforces the ownership mask.
 
 ## Try It Locally
 

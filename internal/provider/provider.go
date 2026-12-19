@@ -57,6 +57,10 @@ func (p *aiProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *p
 				Optional:    true,
 				Description: "Enable deterministic fast-path caching for resources and data sources by default (defaults to false; overridden by resource/data source fast_path).",
 			},
+			"flexible_properties": schema.BoolAttribute{
+				Optional:    true,
+				Description: "Allow user-defined property naming/structure mapped by the agent via new_state.properties (defaults to false, meaning strict exact-key projection from new_state.output; overridden by resource flexible_properties).",
+			},
 		},
 		Blocks: map[string]schema.Block{
 			"agent": schema.SingleNestedBlock{
@@ -91,10 +95,11 @@ func (p *aiProvider) Resources(_ context.Context) []func() resource.Resource {
 }
 
 type providerModel struct {
-	Agent    types.Object  `tfsdk:"agent"`
-	Settings types.Dynamic `tfsdk:"settings"`
-	Prompt   types.String  `tfsdk:"prompt"`
-	FastPath types.Bool    `tfsdk:"fast_path"`
+	Agent              types.Object  `tfsdk:"agent"`
+	Settings           types.Dynamic `tfsdk:"settings"`
+	Prompt             types.String  `tfsdk:"prompt"`
+	FastPath           types.Bool    `tfsdk:"fast_path"`
+	FlexibleProperties types.Bool    `tfsdk:"flexible_properties"`
 }
 
 type agentModel struct {
@@ -165,7 +170,7 @@ func (c *providerConfig) contextKnown() bool {
 	if !dynamic.IsFullyKnown(c.model.Settings) {
 		return false
 	}
-	if c.model.Prompt.IsUnknown() || c.model.FastPath.IsUnknown() {
+	if c.model.Prompt.IsUnknown() || c.model.FastPath.IsUnknown() || c.model.FlexibleProperties.IsUnknown() {
 		return false
 	}
 	return true
@@ -180,6 +185,19 @@ func (c *providerConfig) fastPathEnabled(override types.Bool) bool {
 	}
 	if c != nil && !c.model.FastPath.IsNull() && !c.model.FastPath.IsUnknown() {
 		return c.model.FastPath.ValueBool()
+	}
+	return false
+}
+
+// flexiblePropertiesEnabled resolves the effective flexible_properties setting.
+// A known, non-null override on the resource takes priority over the provider
+// setting; defaults to false (strict exact-key projection from new_state.output).
+func (c *providerConfig) flexiblePropertiesEnabled(override types.Bool) bool {
+	if !override.IsNull() && !override.IsUnknown() {
+		return override.ValueBool()
+	}
+	if c != nil && !c.model.FlexibleProperties.IsNull() && !c.model.FlexibleProperties.IsUnknown() {
+		return c.model.FlexibleProperties.ValueBool()
 	}
 	return false
 }

@@ -22,12 +22,13 @@ func TestEncodeResourceValueWithUnknowns(t *testing.T) {
 		},
 	}
 	raw := tftypes.NewValue(tfType, map[string]tftypes.Value{
-		"id":        tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
-		"parent_id": tftypes.NewValue(tftypes.String, "/subscriptions/sub-1"),
-		"kind":      tftypes.NewValue(tftypes.String, "demo/item"),
-		"output":    tftypes.NewValue(tftypes.DynamicPseudoType, tftypes.UnknownValue),
-		"prompt":    tftypes.NewValue(tftypes.String, nil),
-		"fast_path": tftypes.NewValue(tftypes.Bool, nil),
+		"id":                  tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+		"parent_id":           tftypes.NewValue(tftypes.String, "/subscriptions/sub-1"),
+		"kind":                tftypes.NewValue(tftypes.String, "demo/item"),
+		"output":              tftypes.NewValue(tftypes.DynamicPseudoType, tftypes.UnknownValue),
+		"prompt":              tftypes.NewValue(tftypes.String, nil),
+		"fast_path":           tftypes.NewValue(tftypes.Bool, nil),
+		"flexible_properties": tftypes.NewValue(tftypes.Bool, nil),
 		"properties": tftypes.NewValue(propsType, map[string]tftypes.Value{
 			"name":     tftypes.NewValue(tftypes.String, "docs"),
 			"endpoint": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),

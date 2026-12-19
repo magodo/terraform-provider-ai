@@ -87,21 +87,21 @@ Response JSON schema:
 
 	protocol.MethodReadResource: `RPC: ReadResource
 Read the live remote object identified by request.current_state.id using local tools. Do NOT modify the remote object.
-Return the full state-safe remote API object in new_state.output (including unmanaged fields).
-Also return new_state.properties mapped from the live remote output using the exact key names and structure of request.current_state.properties: preserve real remote drift on managed fields, while normalizing semantically equivalent API formatting (e.g. casing or canonical notation) back to the configured representation when the underlying value matches.
+Return the full state-safe remote API object in new_state.output (including unmanaged fields). The provider projects managed properties directly from new_state.output by exact key path.
 If and only if the remote object is confirmed to not exist (e.g. HTTP 404 / NotFound), return {"new_state": null, "diagnostics": []}.
 Never return new_state: null for authentication, network, or permission errors — return an ERROR diagnostic instead.
 Response JSON schema:
-{"new_state": {"id": "<same id>", "kind": "<same kind>", "properties": {...}, "output": {...}}, "diagnostics": []}`,
+{"new_state": {"id": "<same id>", "kind": "<same kind>", "output": {...}}, "diagnostics": []}`,
 
 	protocol.MethodApplyResourceChange: `RPC: ApplyResourceChange
 Execute the approved change using local tools, minimizing tool turns (e.g. use the create/update command's JSON output directly when it already returns the full settled object, or combine commands cleanly):
-- If request.prior_state is null and request.planned_state is non-null: CREATE the remote object with request.planned_state.properties. Wait for any asynchronous/long-running provisioning to complete, verify every key in planned_state.properties against live remote state, and return its stable remote id, full state-safe output, and new_state.properties mapped from the live remote output using the exact key names/structure of request.planned_state.properties (normalizing semantically equivalent API formatting to match the planned value). Do not overwrite an unrelated existing object.
-- If request.prior_state is non-null and request.planned_state is non-null: UPDATE the existing object (request.prior_state.id) in place by patching only the configured properties. Never replace/recreate it, and never reset fields omitted from planned_state.properties. Wait for any asynchronous operation to complete, verify every key in planned_state.properties against live remote state, and return the same id, full state-safe output, and new_state.properties mapped from the live remote output.
+- If request.prior_state is null and request.planned_state is non-null: CREATE the remote object with request.planned_state.properties. Wait for any asynchronous/long-running provisioning to complete, verify every key in planned_state.properties against live remote state, and return its stable remote id and full state-safe output. Do not overwrite an unrelated existing object.
+- If request.prior_state is non-null and request.planned_state is non-null: UPDATE the existing object (request.prior_state.id) in place by patching only the configured properties. Never replace/recreate it, and never reset fields omitted from planned_state.properties. Wait for any asynchronous operation to complete, verify every key in planned_state.properties against live remote state, and return the same id and full state-safe output.
 - If request.prior_state is non-null and request.planned_state is null: DELETE the existing object (request.prior_state.id), verify it is gone, and return {"new_state": null, "diagnostics": []}.
+The provider projects managed properties directly from new_state.output by exact key path.
 If the remote object cannot converge to planned_state.properties, return an ERROR diagnostic explaining why rather than returning mismatched state with empty diagnostics.
 Response JSON schema:
-{"new_state": {"id": "<stable remote id>", "kind": "<kind>", "properties": {...}, "output": {...}} | null, "diagnostics": []}`,
+{"new_state": {"id": "<stable remote id>", "kind": "<kind>", "output": {...}} | null, "diagnostics": []}`,
 
 	protocol.MethodReadDataSource: `RPC: ReadDataSource
 Read existing remote state described by request.config using local tools. Do NOT modify any remote resource.
@@ -131,6 +131,12 @@ Supported placeholders (no bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, 
 Supported placeholders (no bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, {{kind}}, {{query.<key>}}, {{settings.<key>}}.`,
 }
 
+var flexiblePropertiesInstructions = map[string]string{
+	protocol.MethodReadResource: `Flexible properties mode is enabled: ALSO return new_state.properties mapped from the live remote output using the exact key names and structure of request.current_state.properties. Preserve real remote drift on managed fields (never mask actual differences), while mapping key shapes and semantically equivalent API formatting back to the configured schema.`,
+
+	protocol.MethodApplyResourceChange: `Flexible properties mode is enabled: for create/update, ALSO return new_state.properties mapped from the live remote output using the exact key names and structure of request.planned_state.properties (reflecting actual live remote values, mapping key shapes and semantically equivalent API formatting back to the configured schema).`,
+}
+
 // BuildPrompt renders the prompt sent to the agent CLI for a protocol v6 RPC.
 func BuildPrompt(env protocol.Envelope) ([]byte, error) {
 	instr, ok := methodInstructions[env.Method]
@@ -150,6 +156,12 @@ func BuildPrompt(env protocol.Envelope) ([]byte, error) {
 	}
 	buf.WriteString("\n\n")
 	buf.WriteString(instr)
+	if env.FlexibleProperties {
+		if flexInstr, ok := flexiblePropertiesInstructions[env.Method]; ok {
+			buf.WriteString("\n\n")
+			buf.WriteString(flexInstr)
+		}
+	}
 	if env.EnableFastPath {
 		if fpInstr, ok := fastPathMethodInstructions[env.Method]; ok {
 			buf.WriteString("\n\n")

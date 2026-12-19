@@ -91,6 +91,11 @@ type Envelope struct {
 	// EnableFastPath controls whether the prompt instructs the agent to emit
 	// fast_path metadata. Not serialized in the JSON envelope.
 	EnableFastPath bool `json:"-"`
+
+	// FlexibleProperties controls whether the prompt instructs the agent to map
+	// live remote state into new_state.properties (opt-in; defaults to false,
+	// meaning strict projection directly from new_state.output).
+	FlexibleProperties bool `json:"-"`
 }
 
 // PlanResourceChangeRequest mirrors tfprotov6.PlanResourceChangeRequest.
