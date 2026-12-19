@@ -417,6 +417,13 @@ func TestTryFastPathReadAndDelete(t *testing.T) {
 		t.Fatalf("expected resource fast_path=false to disable fast-path, got handled=%v fb=%q", handled, fb)
 	}
 
+	// flexible_properties = true must bypass raw-output fast-path Read (while Delete still works).
+	flexState := state
+	flexState.FlexibleProperties = types.BoolValue(true)
+	if fb, handled := r.tryFastPathRead(ctx, &flexState, mask); handled || fb != "" {
+		t.Fatalf("expected flexible_properties=true to skip raw-output fast-path Read, got handled=%v fb=%q", handled, fb)
+	}
+
 	// Fast-path delete removes the file and confirms absence via read_command.
 	if fb, handled := r.tryFastPathDelete(ctx, &state); !handled || fb != "" {
 		t.Fatalf("expected fast-path delete hit, got handled=%v fb=%q", handled, fb)

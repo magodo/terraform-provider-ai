@@ -323,7 +323,7 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		return
 	}
 
-	rs, err := parseResourceState(agentResp.NewState, state.Kind.ValueString(), state.ParentID.ValueString(), state.ID.ValueString())
+	rs, err := parseResourceState(agentResp.NewState, state.Kind.ValueString(), state.ParentID.ValueString(), state.ID.ValueString(), flexEnabled)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ReadResource response", err.Error())
 		return
@@ -381,7 +381,7 @@ func (r *aiResource) tryFastPathPlan(ctx context.Context, hasPrior bool, prior, 
 }
 
 func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, mask json.RawMessage) (fallbackErr string, handled bool) {
-	if r.cfg == nil || !r.cfg.fastPathEnabled(state.FastPath) {
+	if r.cfg == nil || !r.cfg.fastPathEnabled(state.FastPath) || r.cfg.flexiblePropertiesEnabled(state.FlexibleProperties) {
 		return "", false
 	}
 	pctx, err := r.cfg.buildPromptContext()
@@ -427,7 +427,7 @@ func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, 
 }
 
 func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel, mask json.RawMessage) (created resourceModel, fallbackErr string, handled bool) {
-	if r.cfg == nil || !r.cfg.fastPathEnabled(plan.FastPath) {
+	if r.cfg == nil || !r.cfg.fastPathEnabled(plan.FastPath) || r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties) {
 		return resourceModel{}, "", false
 	}
 	pctx, err := r.cfg.buildPromptContext()
@@ -494,7 +494,7 @@ func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel,
 }
 
 func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourceModel, mask json.RawMessage) (updated resourceModel, fallbackErr string, handled bool) {
-	if r.cfg == nil || !r.cfg.fastPathEnabled(plan.FastPath) {
+	if r.cfg == nil || !r.cfg.fastPathEnabled(plan.FastPath) || r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties) {
 		return resourceModel{}, "", false
 	}
 	pctx, err := r.cfg.buildPromptContext()
@@ -639,7 +639,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		return
 	}
 
-	rs, err := parseResourceState(agentResp.NewState, plan.Kind.ValueString(), plan.ParentID.ValueString(), "")
+	rs, err := parseResourceState(agentResp.NewState, plan.Kind.ValueString(), plan.ParentID.ValueString(), "", flexEnabled)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ApplyResourceChange response", err.Error())
 		return
@@ -771,7 +771,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		return
 	}
 
-	rs, err := parseResourceState(agentResp.NewState, plan.Kind.ValueString(), plan.ParentID.ValueString(), prior.ID.ValueString())
+	rs, err := parseResourceState(agentResp.NewState, plan.Kind.ValueString(), plan.ParentID.ValueString(), prior.ID.ValueString(), flexEnabled)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ApplyResourceChange response", err.Error())
 		return
@@ -849,7 +849,7 @@ func (r *aiResource) reconcileApply(
 		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false
 	}
 
-	rs, err := parseResourceState(recResp.NewState, plan.Kind.ValueString(), plan.ParentID.ValueString(), existingID)
+	rs, err := parseResourceState(recResp.NewState, plan.Kind.ValueString(), plan.ParentID.ValueString(), existingID, flexEnabled)
 	if err != nil {
 		diags.AddError("Invalid reconciliation response", err.Error())
 		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false
@@ -1033,7 +1033,7 @@ func (r *aiResource) invokeRPC(
 	}
 }
 
-func parseResourceState(raw json.RawMessage, expectedKind, expectedParentID, expectedID string) (protocol.ResourceState, error) {
+func parseResourceState(raw json.RawMessage, expectedKind, expectedParentID, expectedID string, requireProperties bool) (protocol.ResourceState, error) {
 	if !protocol.IsJSONObject(raw) {
 		return protocol.ResourceState{}, errors.New("new_state must be a JSON object with id, kind, and output")
 	}
@@ -1058,6 +1058,9 @@ func parseResourceState(raw json.RawMessage, expectedKind, expectedParentID, exp
 	}
 	if !protocol.IsJSONObject(rs.Output) {
 		return protocol.ResourceState{}, errors.New("new_state.output must be a JSON object")
+	}
+	if requireProperties && !protocol.IsJSONObject(rs.Properties) {
+		return protocol.ResourceState{}, errors.New("new_state.properties must be a JSON object when flexible_properties is enabled")
 	}
 	return rs, nil
 }

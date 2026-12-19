@@ -123,7 +123,7 @@ func TestParseResourceStateValidation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := parseResourceState([]byte(tt.raw), tt.expectedKind, tt.expectedParentID, tt.expectedID)
+			_, err := parseResourceState([]byte(tt.raw), tt.expectedKind, tt.expectedParentID, tt.expectedID, false)
 			if tt.wantErr && err == nil {
 				t.Fatalf("expected error for %s", tt.raw)
 			}
@@ -131,6 +131,14 @@ func TestParseResourceStateValidation(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		})
+	}
+
+	// When flexible_properties is enabled, new_state.properties is required.
+	if _, err := parseResourceState([]byte(`{"id":"obj/1","kind":"demo/doc","output":{"name":"a"}}`), "demo/doc", "", "obj/1", true); err == nil {
+		t.Fatal("expected error when new_state.properties is omitted with flexible_properties=true")
+	}
+	if _, err := parseResourceState([]byte(`{"id":"obj/1","kind":"demo/doc","properties":{"name":"a"},"output":{"name":"a"}}`), "demo/doc", "", "obj/1", true); err != nil {
+		t.Fatalf("unexpected error when new_state.properties is present: %v", err)
 	}
 }
 

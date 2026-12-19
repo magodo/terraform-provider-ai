@@ -132,9 +132,13 @@ Supported placeholders (no bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, 
 }
 
 var flexiblePropertiesInstructions = map[string]string{
-	protocol.MethodReadResource: `Flexible properties mode is enabled: ALSO return new_state.properties mapped from the live remote output using the exact key names and structure of request.current_state.properties. Preserve real remote drift on managed fields (never mask actual differences), while mapping key shapes and semantically equivalent API formatting back to the configured schema.`,
+	protocol.MethodReadResource: `Flexible properties mode is enabled: you MUST include "properties" inside new_state, mapped from the live remote output using the exact key names and structure of request.current_state.properties. Preserve real remote drift on managed fields (never mask actual differences), while mapping key shapes and semantically equivalent API formatting back to the configured schema.
+Required response JSON shape:
+{"new_state": {"id": "<same id>", "kind": "<same kind>", "properties": {...}, "output": {...}}, "diagnostics": []}`,
 
-	protocol.MethodApplyResourceChange: `Flexible properties mode is enabled: for create/update, ALSO return new_state.properties mapped from the live remote output using the exact key names and structure of request.planned_state.properties (reflecting actual live remote values, mapping key shapes and semantically equivalent API formatting back to the configured schema).`,
+	protocol.MethodApplyResourceChange: `Flexible properties mode is enabled: for create/update, you MUST include "properties" inside new_state, mapped from the live remote output using the exact key names and structure of request.planned_state.properties (reflecting actual live remote values, mapping key shapes and semantically equivalent API formatting back to the configured schema).
+Required response JSON shape for create/update:
+{"new_state": {"id": "<stable remote id>", "kind": "<kind>", "properties": {...}, "output": {...}}, "diagnostics": []}`,
 }
 
 // BuildPrompt renders the prompt sent to the agent CLI for a protocol v6 RPC.
