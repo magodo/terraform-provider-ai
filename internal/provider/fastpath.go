@@ -467,10 +467,6 @@ func sanitizeFastPathForScope(fp *protocol.FastPath, scope fastPathScope) (*prot
 	return out, hasAny
 }
 
-func sanitizeFastPath(fp *protocol.FastPath) (*protocol.FastPath, bool) {
-	return sanitizeFastPathFor(fp, false)
-}
-
 func appendUniquePath(dst []protocol.AttributePath, p protocol.AttributePath) []protocol.AttributePath {
 	for _, existing := range dst {
 		if slices.Equal(existing, p) {

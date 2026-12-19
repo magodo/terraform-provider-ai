@@ -16,9 +16,8 @@ import (
 )
 
 var (
-	mockHTTPClient   = &http.Client{Timeout: 10 * time.Second}
-	mockImmutableKey = map[string]bool{"name": true, "region": true}
-	mockFlexMap      = map[string][]string{
+	mockHTTPClient = &http.Client{Timeout: 10 * time.Second}
+	mockFlexMap    = map[string][]string{
 		"min_tls_version": {"minimumTlsVersion"},
 		"https_only":      {"httpsOnly"},
 		"tier":            {"sku", "tier"},
