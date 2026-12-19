@@ -67,7 +67,7 @@ type fastPathCacheFile struct {
 // fastPathScope identifies a cache entry within a provider context.
 // The resulting directory layout is:
 //
-//	<cacheDir>/<settings_prefix>-<provider_hash>/<kind>/<other>.json
+//	<cacheDir>/<settings_keys>-<provider_hash>/<kind>/<other>.json
 //
 // Prompt is stored inside the JSON file (not in the filename) so a single file
 // per (kind, scope) is invalidated and replaced when prompt changes.
@@ -114,8 +114,10 @@ func fastPathCacheDir() (string, bool) {
 }
 
 // providerContextDirName returns a deterministic directory name composed of a
-// sanitized prefix derived from provider settings and a SHA-256 hash suffix of
-// the full provider context (settings + prompt).
+// sanitized, value-free prefix derived from provider settings keys and a
+// SHA-256 hash suffix of the full provider context (settings + prompt).
+// Setting values never appear in the path so secrets cannot leak to disk paths;
+// the hash suffix distinguishes contexts that share the same keys.
 func providerContextDirName(pctx protocol.ProviderContext) (string, error) {
 	raw, err := json.Marshal(struct {
 		Settings json.RawMessage `json:"settings,omitempty"`
@@ -134,52 +136,31 @@ func providerContextDirName(pctx protocol.ProviderContext) (string, error) {
 	return prefix + "-" + hashSuffix, nil
 }
 
+// settingsPrefix builds a human-readable directory label from the sorted
+// top-level settings key names only (never their values, which may hold
+// secrets such as passwords or connection strings). Non-object settings fall
+// back to a constant label.
 func settingsPrefix(settings json.RawMessage, maxLen int) string {
 	trimmed := bytes.TrimSpace(settings)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return "default"
 	}
 
-	var decoded any
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	if err := dec.Decode(&decoded); err != nil {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		return "settings"
+	}
+	if len(obj) == 0 {
 		return "default"
 	}
 
-	var rawPrefix string
-	switch v := decoded.(type) {
-	case map[string]any:
-		keys := make([]string, 0, len(v))
-		for k := range v {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		parts := make([]string, 0, len(keys))
-		for _, k := range keys {
-			switch val := v[k].(type) {
-			case string:
-				parts = append(parts, k+"_"+val)
-			case json.Number:
-				parts = append(parts, k+"_"+val.String())
-			case bool:
-				parts = append(parts, k+"_"+strconv.FormatBool(val))
-			default:
-				parts = append(parts, k)
-			}
-		}
-		rawPrefix = strings.Join(parts, "-")
-	case string:
-		rawPrefix = v
-	case json.Number:
-		rawPrefix = v.String()
-	case bool:
-		rawPrefix = strconv.FormatBool(v)
-	default:
-		rawPrefix = "settings"
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
 	}
+	slices.Sort(keys)
 
-	s := sanitizePathSegment(rawPrefix)
+	s := sanitizePathSegment(strings.Join(keys, "-"))
 	if len(s) > maxLen {
 		s = strings.TrimRight(s[:maxLen], "-_.")
 	}
@@ -294,7 +275,7 @@ func queryShapeTopKeys(queryShape string) []string {
 // fastPathFileLocation returns the parent directory, file base name, and full
 // JSON path for (pctx, scope):
 //
-//	<cacheDir>/<settings_prefix>-<provider_hash>/<kind>/<other>.json
+//	<cacheDir>/<settings_keys>-<provider_hash>/<kind>/<other>.json
 func fastPathFileLocation(pctx protocol.ProviderContext, scope fastPathScope) (dir, fileBase, fullPath string, ok bool) {
 	root, enabled := fastPathCacheDir()
 	if !enabled {

@@ -16,6 +16,43 @@ import (
 	"github.com/magodo/terraform-provider-ai/internal/protocol"
 )
 
+func TestSettingsPrefixNeverContainsValues(t *testing.T) {
+	secret := "AdminPass123!"
+	tests := []struct {
+		name     string
+		settings string
+		want     string
+	}{
+		{"null", `null`, "default"},
+		{"empty", ``, "default"},
+		{"empty object", `{}`, "default"},
+		{"keys only sorted", `{"platform":"Uptime Kuma","admin_password":"` + secret + `","admin_username":"admin","base_url":"http://127.0.0.1:3001"}`, "admin_password-admin_username-base_url-platform"},
+		{"bare string treated as opaque", `"` + secret + `"`, "settings"},
+		{"bare number treated as opaque", `12345`, "settings"},
+		{"array treated as opaque", `["` + secret + `"]`, "settings"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := settingsPrefix(json.RawMessage(tt.settings), 48)
+			if got != tt.want {
+				t.Fatalf("settingsPrefix(%s) = %q, want %q", tt.settings, got, tt.want)
+			}
+		})
+	}
+
+	// End-to-end: no setting value (nor its sanitized form) appears in the cache dir name.
+	pctx := protocol.ProviderContext{Settings: json.RawMessage(`{"admin_password":"` + secret + `","token":"ghp_abcdef123456"}`)}
+	dir, err := providerContextDirName(pctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leaked := range []string{secret, sanitizePathSegment(secret), "AdminPass", "ghp_abcdef123456"} {
+		if strings.Contains(dir, leaked) {
+			t.Fatalf("cache dir name %q leaks setting value %q", dir, leaked)
+		}
+	}
+}
+
 func TestValidateCommandTemplate(t *testing.T) {
 	valid := [][]string{
 		{"az", "group", "show", "--name", "{{properties.name}}", "--subscription", "{{settings.subscription_id}}", "-o", "json"},
@@ -154,7 +191,7 @@ func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Verify 3-level folder layout: <settings_prefix>-<hash16>/<kind>/resource.json
+	// Verify 3-level folder layout: <settings_keys>-<hash16>/<kind>/resource.json
 	_, _, cachePath, ok := fastPathFileLocation(pctxA, scopeDoc)
 	if !ok {
 		t.Fatal("expected cache file location")
@@ -164,9 +201,14 @@ func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	parts := strings.Split(filepath.ToSlash(rel), "/")
-	const wantPrefix = "subscription_id_sub-a-"
+	const wantPrefix = "subscription_id-"
 	if len(parts) != 3 || !strings.HasPrefix(parts[0], wantPrefix) || len(strings.TrimPrefix(parts[0], wantPrefix)) != 16 || parts[1] != "local_doc" || parts[2] != "resource.json" {
 		t.Fatalf("unexpected cache folder layout: %q (parts=%v)", rel, parts)
+	}
+	// Contexts sharing the same keys but different values must not collide.
+	_, _, cachePathB, _ := fastPathFileLocation(pctxB, scopeDoc)
+	if filepath.Dir(cachePathB) == filepath.Dir(cachePath) {
+		t.Fatalf("expected distinct cache dirs for different settings values, got %q", cachePathB)
 	}
 
 	got, ok := loadFastPathEntry(pctxA, scopeDoc)

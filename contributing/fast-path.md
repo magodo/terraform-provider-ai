@@ -6,13 +6,15 @@ When enabled, each cache entry is stored under `$XDG_CACHE_HOME/terraform-provid
 
 ```text
 <cacheDir>/
-  <settings_prefix>-<provider_context_hash>/
+  <settings_keys>-<provider_context_hash>/
     <kind>/
       resource.json
       data_<lookup_scope>-<scope_hash>.json
       list_<lookup_scope>-<scope_hash>.json
       action_<action_scope>-<scope_hash>.json
 ```
+
+`<settings_keys>` is a readable label built only from the sorted top-level `settings` **key names** (truncated to 48 characters); setting **values** never appear in the path, so secrets such as passwords or tokens cannot leak to disk paths. `<provider_context_hash>` (SHA-256 of `settings` + provider `prompt`) distinguishes contexts that share the same keys.
 
 Cache updates use a per-file mutex, file lock (`flock`), read-merge-write, and atomic rename so parallel operations never clobber each other.
 

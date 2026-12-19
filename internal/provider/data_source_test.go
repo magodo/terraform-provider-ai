@@ -185,7 +185,7 @@ func TestDataSourceFastPathRead(t *testing.T) {
 			IDPath:      "uid",
 		}, qJSON)
 
-		// Verify 3-level folder layout for data source: <settings_prefix>-<hash>/<kind>/data_q-name-<hash>.json
+		// Verify 3-level folder layout for data source: <settings_keys>-<hash>/<kind>/data_q-name-<hash>.json
 		pctx, err := pcfg.buildPromptContext()
 		if err != nil {
 			t.Fatal(err)
@@ -199,7 +199,7 @@ func TestDataSourceFastPathRead(t *testing.T) {
 			t.Fatal(err)
 		}
 		parts := strings.Split(filepath.ToSlash(rel), "/")
-		if len(parts) != 3 || !strings.HasPrefix(parts[0], "store_") || parts[1] != "local_item" || !strings.HasPrefix(parts[2], "data_q-name-") || !strings.HasSuffix(parts[2], ".json") {
+		if len(parts) != 3 || !strings.HasPrefix(parts[0], "store-") || strings.Contains(parts[0], storeDir) || parts[1] != "local_item" || !strings.HasPrefix(parts[2], "data_q-name-") || !strings.HasSuffix(parts[2], ".json") {
 			t.Fatalf("unexpected data source cache folder layout: %q (parts=%v)", rel, parts)
 		}
 
