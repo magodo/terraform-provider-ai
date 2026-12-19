@@ -1,5 +1,7 @@
 # terraform-provider-ai
 
+> **Disclaimer:** This provider is built with AI, use with care — especially since it delegates Terraform operations to an AI agent running with your local privileges. See [Security](#security) and [Security Considerations](docs/guides/security.md) before using it against important environments.
+
 An AI-driven Terraform provider built on `terraform-plugin-framework` (Protocol v6) that delegates resource lifecycle, data source reads, and imperative actions directly to any user-configured headless agent CLI (`pi`, `claude`, `codex`, `copilot`, or a custom script).
 
 ## Documentation
