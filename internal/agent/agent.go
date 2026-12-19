@@ -25,6 +25,8 @@ const (
 	// prompt as a command-line argument rather than on stdin.
 	PromptPlaceholder = "{{prompt}}"
 
+	// defaultTimeout bounds an agent call only when the caller's context has no
+	// deadline of its own (resources pass their per-operation `timeouts`).
 	defaultTimeout = 5 * time.Minute
 	maxStdoutBytes = 4 << 20 // 4 MiB
 	maxStderrBytes = 64 << 10
@@ -230,7 +232,12 @@ func Invoke(ctx context.Context, cfg Config, env protocol.Envelope, out any) err
 		"prompt": string(prompt),
 	})
 
-	runCtx, cancel := context.WithTimeout(ctx, defaultTimeout)
+	runCtx, cancel := ctx, context.CancelFunc(func() {})
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		// Callers without their own operation timeout (data sources, actions)
+		// fall back to a conservative default.
+		runCtx, cancel = context.WithTimeout(ctx, defaultTimeout)
+	}
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, bin, args...)
@@ -270,6 +277,9 @@ func Invoke(ctx context.Context, cfg Config, env protocol.Envelope, out any) err
 		return fmt.Errorf("agent %q stdout exceeded %d bytes; expected a single JSON response object", bin, maxStdoutBytes)
 	}
 	if waitErr != nil {
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("agent %q timed out during %s after %s and was terminated (increase the resource `timeouts` if the operation legitimately needs longer): %w", bin, env.Method, time.Since(start).Round(time.Second), runCtx.Err())
+		}
 		if runCtx.Err() != nil {
 			return runCtx.Err()
 		}

@@ -29,6 +29,7 @@ func TestEncodeResourceValueWithUnknowns(t *testing.T) {
 		"prompt":              tftypes.NewValue(tftypes.String, nil),
 		"fast_path":           tftypes.NewValue(tftypes.Bool, nil),
 		"flexible_properties": tftypes.NewValue(tftypes.Bool, nil),
+		"timeouts":            tftypes.NewValue(tfType.(tftypes.Object).AttributeTypes["timeouts"], nil),
 		"properties": tftypes.NewValue(propsType, map[string]tftypes.Value{
 			"name":     tftypes.NewValue(tftypes.String, "docs"),
 			"endpoint": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
@@ -155,5 +156,40 @@ func TestDecodeObservationUsesAgentPropertiesWithOwnershipMask(t *testing.T) {
 	}
 	if managedDrift.Equal(desired) {
 		t.Fatal("expected real drift in new_state.properties to be detected")
+	}
+}
+
+// Regression: stripping local-only attributes (timeouts) for the agent payload
+// must not mutate the caller's framework-owned value.
+func TestEncodeResourceValueOmitsTimeoutsWithoutMutatingInput(t *testing.T) {
+	ctx := t.Context()
+	schemaType := aiResourceSchema().Type()
+	tfType := schemaType.TerraformType(ctx).(tftypes.Object)
+	vals := map[string]tftypes.Value{}
+	for name, typ := range tfType.AttributeTypes {
+		vals[name] = tftypes.NewValue(typ, nil)
+	}
+	vals["id"] = tftypes.NewValue(tftypes.String, "obj/1")
+	vals["timeouts"] = tftypes.NewValue(tfType.AttributeTypes["timeouts"], map[string]tftypes.Value{
+		"create": tftypes.NewValue(tftypes.String, "45m"),
+		"read":   tftypes.NewValue(tftypes.String, nil),
+		"update": tftypes.NewValue(tftypes.String, nil),
+		"delete": tftypes.NewValue(tftypes.String, nil),
+	})
+	raw := tftypes.NewValue(tfType, vals)
+	before := raw.String()
+
+	encoded, _, err := encodeResourceValue(ctx, raw, schemaType)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if strings.Contains(string(encoded), "timeouts") || strings.Contains(string(encoded), "45m") {
+		t.Fatalf("expected timeouts omitted from agent payload, got %s", encoded)
+	}
+	if !strings.Contains(string(encoded), `"obj/1"`) {
+		t.Fatalf("expected other attributes preserved, got %s", encoded)
+	}
+	if after := raw.String(); after != before {
+		t.Fatalf("input value was mutated:\nbefore: %s\nafter:  %s", before, after)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
@@ -1000,6 +1001,83 @@ action "ai_action" "bad" {
 }
 `,
 				ExpectError: regexp.MustCompile(`Action 'fail' failed`),
+			},
+		},
+	})
+}
+
+// TestAccResourceTimeouts exercises the standard `timeouts` block: invalid
+// durations are rejected at validate time, an operation exceeding its
+// configured timeout terminates the agent with a clear error (and leaves no
+// orphaned remote object), and valid timeouts round-trip through state.
+func TestAccResourceTimeouts(t *testing.T) {
+	h := newAccHarness(t)
+	var start time.Time
+
+	resource.ParallelTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: accProtoV6ProviderFactories(),
+		CheckDestroy:             accCheckAllDestroyed(h.backend),
+		Steps: []resource.TestStep{
+			// 1. Invalid duration is rejected before any agent call.
+			{
+				Config: h.providerBlock(false, false) + `
+resource "ai_resource" "svc" {
+  parent_id = "/scopes/prod"
+  kind      = "svc"
+  properties = { name = "slow" }
+  timeouts {
+    create = "not-a-duration"
+  }
+}
+`,
+				ExpectError: regexp.MustCompile(`Invalid Attribute Value Time Duration`),
+			},
+			// 2. The backend stalls the create far beyond timeouts.create: the agent
+			//    is terminated at the deadline with a clear error instead of hanging.
+			{
+				PreConfig: func() {
+					h.backend.DelayNextRequest("PUT", "/scopes/prod/svc/slow", time.Minute)
+					start = time.Now()
+				},
+				Config: h.providerBlock(false, false) + `
+resource "ai_resource" "svc" {
+  parent_id = "/scopes/prod"
+  kind      = "svc"
+  properties = { name = "slow" }
+  timeouts {
+    create = "2s"
+  }
+}
+`,
+				ExpectError: regexp.MustCompile(`timed out during\s+ApplyResourceChange`),
+			},
+			// 3. The timed-out create left nothing behind, and valid timeouts are
+			//    accepted and stored in state.
+			{
+				PreConfig: func() {
+					if elapsed := time.Since(start); elapsed > 30*time.Second {
+						t.Fatalf("timed-out create took %s; expected termination near the 2s deadline", elapsed)
+					}
+					if n := h.backend.ItemCount(); n != 0 {
+						t.Fatalf("expected no orphaned object after timed-out create, got %d", n)
+					}
+				},
+				Config: h.providerBlock(false, false) + `
+resource "ai_resource" "svc" {
+  parent_id = "/scopes/prod"
+  kind      = "svc"
+  properties = { name = "ok" }
+  timeouts {
+    create = "45m"
+    read   = "1m"
+  }
+}
+`,
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("ai_resource.svc", tfjsonpath.New("timeouts").AtMapKey("create"), knownvalue.StringExact("45m")),
+					statecheck.ExpectKnownValue("ai_resource.svc", tfjsonpath.New("timeouts").AtMapKey("read"), knownvalue.StringExact("1m")),
+					statecheck.ExpectKnownValue("ai_resource.svc", tfjsonpath.New("id"), knownvalue.StringExact("/scopes/prod/svc/ok")),
+				},
 			},
 		},
 	})

@@ -73,6 +73,7 @@ resource "ai_resource" "storage" {
 
 	~> If the value of this attribute changes, Terraform will destroy and recreate the resource.
 - `prompt` (String) Optional per-resource prompt passed to the agent in addition to provider prompt.
+- `timeouts` (Block) Per-operation timeouts for agent calls. When a timeout expires the agent process (and any child tools) is terminated. See [below for nested schema](#nested--timeouts).
 
 ### Read-Only
 
@@ -80,6 +81,24 @@ resource "ai_resource" "storage" {
 
 	~> Once set, the value of this attribute in state will not change.
 - `output` (Dynamic) Full state-safe remote API representation observed by the agent.
+
+<a id="nested--timeouts"></a>
+### Nested Schema for `timeouts`
+
+Optional:
+
+- `create` (String) Maximum duration (e.g. `"45m"`, `"1h"`) for creating the object, covering every agent call, fast-path command, and convergence retry. Defaults to `30m`.
+
+	-> Must be a string containing a sequence of decimal numbers, each with optional fraction and a unit suffix, such as "300ms", "-1.5h" or "2h45m". Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".
+- `delete` (String) Maximum duration for deleting the object (only applies when the timeout value was saved into state before the destroy). Defaults to `30m`.
+
+	-> Must be a string containing a sequence of decimal numbers, each with optional fraction and a unit suffix, such as "300ms", "-1.5h" or "2h45m". Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".
+- `read` (String) Maximum duration for refreshing the object, which also bounds plan-time validation (`PlanResourceChange`). Defaults to `5m`.
+
+	-> Must be a string containing a sequence of decimal numbers, each with optional fraction and a unit suffix, such as "300ms", "-1.5h" or "2h45m". Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".
+- `update` (String) Maximum duration for updating the object in place, covering every agent call, fast-path command, and convergence retry. Defaults to `30m`.
+
+	-> Must be a string containing a sequence of decimal numbers, each with optional fraction and a unit suffix, such as "300ms", "-1.5h" or "2h45m". Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".
 
 ## Import
 

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -30,6 +32,13 @@ const (
 	resourceTypeName   = "ai_resource"
 	privateMaskKey     = "managed_mask"
 	privateImportedKey = "import_resolved"
+
+	// Default per-operation timeouts, overridable via the resource `timeouts` block.
+	// Read also bounds PlanResourceChange (plan-time validation) and import.
+	defaultCreateTimeout = 30 * time.Minute
+	defaultReadTimeout   = 5 * time.Minute
+	defaultUpdateTimeout = 30 * time.Minute
+	defaultDeleteTimeout = 30 * time.Minute
 )
 
 var (
@@ -51,14 +60,15 @@ type aiResource struct {
 }
 
 type resourceModel struct {
-	ID                 types.String  `tfsdk:"id"`
-	ParentID           types.String  `tfsdk:"parent_id"`
-	Kind               types.String  `tfsdk:"kind"`
-	Properties         types.Dynamic `tfsdk:"properties"`
-	Output             types.Dynamic `tfsdk:"output"`
-	Prompt             types.String  `tfsdk:"prompt"`
-	FastPath           types.Bool    `tfsdk:"fast_path"`
-	FlexibleProperties types.Bool    `tfsdk:"flexible_properties"`
+	ID                 types.String   `tfsdk:"id"`
+	ParentID           types.String   `tfsdk:"parent_id"`
+	Kind               types.String   `tfsdk:"kind"`
+	Properties         types.Dynamic  `tfsdk:"properties"`
+	Output             types.Dynamic  `tfsdk:"output"`
+	Prompt             types.String   `tfsdk:"prompt"`
+	FastPath           types.Bool     `tfsdk:"fast_path"`
+	FlexibleProperties types.Bool     `tfsdk:"flexible_properties"`
+	Timeouts           timeouts.Value `tfsdk:"timeouts"`
 }
 
 func aiResourceSchema() schema.Schema {
@@ -111,7 +121,55 @@ func aiResourceSchema() schema.Schema {
 				Description: "Allow user-defined property naming/structure mapped by the agent via new_state.properties (overrides provider flexible_properties; defaults to false, meaning strict exact-key projection from new_state.output).",
 			},
 		},
+		Blocks: map[string]schema.Block{
+			"timeouts": resourceTimeoutsBlock(),
+		},
 	}
+}
+
+// resourceTimeoutsOpts configures the standard `timeouts` block with the
+// provider's per-operation defaults documented in each attribute.
+var resourceTimeoutsOpts = timeouts.Opts{
+	Create:            true,
+	Read:              true,
+	Update:            true,
+	Delete:            true,
+	CreateDescription: "Maximum duration (e.g. `\"45m\"`, `\"1h\"`) for creating the object, covering every agent call, fast-path command, and convergence retry. Defaults to `30m`.",
+	ReadDescription:   "Maximum duration for refreshing the object, which also bounds plan-time validation (`PlanResourceChange`). Defaults to `5m`.",
+	UpdateDescription: "Maximum duration for updating the object in place, covering every agent call, fast-path command, and convergence retry. Defaults to `30m`.",
+	DeleteDescription: "Maximum duration for deleting the object (only applies when the timeout value was saved into state before the destroy). Defaults to `30m`.",
+}
+
+func resourceTimeoutsBlock() schema.Block {
+	blk, _ := timeouts.Block(context.Background(), resourceTimeoutsOpts).(schema.SingleNestedBlock)
+	blk.MarkdownDescription = "Per-operation timeouts for agent calls. When a timeout expires the agent process (and any child tools) is terminated."
+	return blk
+}
+
+// nullResourceTimeouts returns a correctly-typed null `timeouts` value for
+// states that have no configuration (e.g. import), so defaults apply.
+func nullResourceTimeouts() timeouts.Value {
+	return timeouts.Value{
+		Object: types.ObjectNull(map[string]attr.Type{
+			"create": types.StringType,
+			"read":   types.StringType,
+			"update": types.StringType,
+			"delete": types.StringType,
+		}),
+	}
+}
+
+// withOperationTimeout bounds ctx by the configured (or default) timeout for
+// one resource operation. On invalid configuration it appends diagnostics and
+// returns ok=false.
+func withOperationTimeout(ctx context.Context, get func(context.Context, time.Duration) (time.Duration, diag.Diagnostics), def time.Duration, diags *diag.Diagnostics) (context.Context, context.CancelFunc, bool) {
+	d, tdiags := get(ctx, def)
+	diags.Append(tdiags...)
+	if tdiags.HasError() {
+		return ctx, func() {}, false
+	}
+	tctx, cancel := context.WithTimeout(ctx, d)
+	return tctx, cancel, true
 }
 
 type resourceIdentityModel struct {
@@ -270,6 +328,12 @@ func (r *aiResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 		return
 	}
 
+	ctx, cancel, ok := withOperationTimeout(ctx, plan.Timeouts.Read, defaultReadTimeout, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+	defer cancel()
+
 	hasPrior := !req.State.Raw.IsNull()
 	var prior resourceModel
 	if hasPrior {
@@ -388,6 +452,12 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
+	ctx, cancel, ok := withOperationTimeout(ctx, state.Timeouts.Read, defaultReadTimeout, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+	defer cancel()
 
 	if state.ID.IsNull() || strings.TrimSpace(state.ID.ValueString()) == "" {
 		resp.Diagnostics.AddError("Missing resource ID", "Cannot read resource without a recorded id.")
@@ -642,6 +712,7 @@ func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel,
 		Prompt:             plan.Prompt,
 		FastPath:           plan.FastPath,
 		FlexibleProperties: plan.FlexibleProperties,
+		Timeouts:           plan.Timeouts,
 	}, "", true
 }
 
@@ -711,6 +782,7 @@ func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourc
 		Prompt:             plan.Prompt,
 		FastPath:           plan.FastPath,
 		FlexibleProperties: plan.FlexibleProperties,
+		Timeouts:           plan.Timeouts,
 	}, "", true
 }
 
@@ -766,6 +838,12 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		return
 	}
 
+	ctx, cancel, ok := withOperationTimeout(ctx, plan.Timeouts.Create, defaultCreateTimeout, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+	defer cancel()
+
 	mask, err := buildManagedMask(plan.Properties)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid properties", err.Error())
@@ -811,6 +889,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 			Prompt:             plan.Prompt,
 			FastPath:           plan.FastPath,
 			FlexibleProperties: plan.FlexibleProperties,
+			Timeouts:           plan.Timeouts,
 		}
 		resp.Diagnostics.Append(resp.State.Set(ctx, &partial)...)
 		setCanonicalIdentity(ctx, resp.Identity, partial, &resp.Diagnostics)
@@ -828,6 +907,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		Prompt:             plan.Prompt,
 		FastPath:           plan.FastPath,
 		FlexibleProperties: plan.FlexibleProperties,
+		Timeouts:           plan.Timeouts,
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &newState)...)
 	setCanonicalIdentity(ctx, resp.Identity, newState, &resp.Diagnostics)
@@ -874,6 +954,12 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		return
 	}
 
+	ctx, cancel, ok := withOperationTimeout(ctx, plan.Timeouts.Update, defaultUpdateTimeout, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+	defer cancel()
+
 	if prior.ID.IsNull() || strings.TrimSpace(prior.ID.ValueString()) == "" {
 		resp.Diagnostics.AddError("Missing resource ID", "Cannot update a resource without a recorded id.")
 		return
@@ -899,6 +985,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 			Prompt:             plan.Prompt,
 			FastPath:           plan.FastPath,
 			FlexibleProperties: plan.FlexibleProperties,
+			Timeouts:           plan.Timeouts,
 		}
 		resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
 		setCanonicalIdentity(ctx, resp.Identity, updated, &resp.Diagnostics)
@@ -947,6 +1034,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		Prompt:             plan.Prompt,
 		FastPath:           plan.FastPath,
 		FlexibleProperties: plan.FlexibleProperties,
+		Timeouts:           plan.Timeouts,
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
 	setCanonicalIdentity(ctx, resp.Identity, updated, &resp.Diagnostics)
@@ -1027,6 +1115,7 @@ func (r *aiResource) reconcileApply(
 		Prompt:             plan.Prompt,
 		FastPath:           plan.FastPath,
 		FlexibleProperties: plan.FlexibleProperties,
+		Timeouts:           plan.Timeouts,
 	}, recResp, true
 }
 
@@ -1048,6 +1137,12 @@ func (r *aiResource) Delete(ctx context.Context, req resource.DeleteRequest, res
 		resp.Diagnostics.AddError("Missing resource ID", "Cannot delete a resource without a recorded id.")
 		return
 	}
+
+	ctx, cancel, ok := withOperationTimeout(ctx, state.Timeouts.Delete, defaultDeleteTimeout, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+	defer cancel()
 
 	fpEnabled := r.cfg.fastPathEnabled(state.FastPath)
 	var fallbackErr string
@@ -1196,6 +1291,10 @@ func (r *aiResource) ImportState(ctx context.Context, req resource.ImportStateRe
 		return
 	}
 
+	// Import has no configuration (and so no timeouts block): use the read default.
+	ctx, cancel := context.WithTimeout(ctx, defaultReadTimeout)
+	defer cancel()
+
 	var (
 		importReq        = protocol.ImportResourceStateRequest{TypeName: resourceTypeName}
 		expectedID       string
@@ -1305,6 +1404,7 @@ func (r *aiResource) ImportState(ctx context.Context, req resource.ImportStateRe
 		Prompt:             types.StringNull(),
 		FastPath:           types.BoolNull(),
 		FlexibleProperties: types.BoolNull(),
+		Timeouts:           nullResourceTimeouts(),
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &imported)...)
 	setCanonicalIdentity(ctx, resp.Identity, imported, &resp.Diagnostics)
@@ -1372,6 +1472,7 @@ func (r *aiResource) tryFastPathImport(ctx context.Context, id, kind, parentID s
 		Prompt:             types.StringNull(),
 		FastPath:           types.BoolNull(),
 		FlexibleProperties: types.BoolNull(),
+		Timeouts:           nullResourceTimeouts(),
 	}, "", true
 }
 

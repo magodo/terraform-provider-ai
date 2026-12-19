@@ -12,18 +12,69 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/magodo/terraform-plugin-framework-helper/dynamic"
 	"github.com/magodo/terraform-plugin-framework-helper/jsonset"
 	"github.com/magodo/terraform-provider-ai/internal/protocol"
 )
 
+// agentOmittedAttrs lists schema attributes that are local provider settings
+// and are never sent to the agent (and may use custom value types that the
+// dynamic JSON encoder cannot serialize).
+var agentOmittedAttrs = []string{"timeouts"}
+
+// stripAgentOmittedAttrs removes agentOmittedAttrs from a top-level object
+// value and its object schema type, leaving other values untouched.
+func stripAgentOmittedAttrs(raw tftypes.Value, schemaType attr.Type) (tftypes.Value, attr.Type, error) {
+	objType, ok := schemaType.(basetypes.ObjectType)
+	if !ok || raw.IsNull() || !raw.IsKnown() {
+		return raw, schemaType, nil
+	}
+	var present bool
+	for _, name := range agentOmittedAttrs {
+		if _, ok := objType.AttrTypes[name]; ok {
+			present = true
+		}
+	}
+	if !present {
+		return raw, schemaType, nil
+	}
+
+	var shared map[string]tftypes.Value
+	if err := raw.As(&shared); err != nil {
+		return raw, schemaType, fmt.Errorf("read object value: %w", err)
+	}
+	// As() exposes the value's internal map; copy it so deleting keys never
+	// mutates the caller's (framework-owned) plan/state/config value.
+	vals := make(map[string]tftypes.Value, len(shared))
+	for k, v := range shared {
+		vals[k] = v
+	}
+	attrTypes := make(map[string]attr.Type, len(objType.AttrTypes))
+	for k, v := range objType.AttrTypes {
+		attrTypes[k] = v
+	}
+	for _, name := range agentOmittedAttrs {
+		delete(attrTypes, name)
+		delete(vals, name)
+	}
+	strippedType := basetypes.ObjectType{AttrTypes: attrTypes}
+	return tftypes.NewValue(strippedType.TerraformType(context.Background()), vals), strippedType, nil
+}
+
 // encodeResourceValue converts a Terraform config, state, or plan value into
 // JSON suitable for a protocol v6 RPC payload, along with a sorted list of
-// attribute paths that were unknown.
+// attribute paths that were unknown. Local-only attributes such as `timeouts`
+// are omitted.
 func encodeResourceValue(ctx context.Context, raw tftypes.Value, schemaType attr.Type) (json.RawMessage, []string, error) {
 	if raw.Type() == nil || raw.IsNull() {
 		return json.RawMessage("null"), nil, nil
+	}
+
+	raw, schemaType, err := stripAgentOmittedAttrs(raw, schemaType)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	var unknownPaths []string

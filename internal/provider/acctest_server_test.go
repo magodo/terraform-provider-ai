@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type accActionCall struct {
@@ -31,6 +33,12 @@ type accFailureRule struct {
 	statusCode int
 }
 
+type accDelayRule struct {
+	method     string
+	pathPrefix string
+	delay      time.Duration
+}
+
 // accBackend is an in-process, deterministic REST platform for terraform-plugin-testing
 // acceptance tests. It models hierarchical resources (/scopes/<scope>/<kind>/<name>),
 // server-computed unmanaged fields, immutable fields, query/list filtering,
@@ -43,6 +51,7 @@ type accBackend struct {
 	actionCalls []accActionCall
 	delayed     map[string]*accDelayedRule
 	failures    []accFailureRule
+	delays      []accDelayRule
 	reqCount    int
 }
 
@@ -135,6 +144,19 @@ func (b *accBackend) FailNextRequest(method, pathPrefix string, statusCode int) 
 	})
 }
 
+// DelayNextRequest stalls the next matching request by d before handling it.
+// If the client disconnects while stalled (e.g. the agent was killed by a
+// timeout), the request is abandoned without side effects.
+func (b *accBackend) DelayNextRequest(method, pathPrefix string, d time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.delays = append(b.delays, accDelayRule{
+		method:     strings.ToUpper(method),
+		pathPrefix: pathPrefix,
+		delay:      d,
+	})
+}
+
 func (b *accBackend) ActionCalls() []accActionCall {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -150,6 +172,29 @@ func (b *accBackend) RequestCount() int {
 }
 
 func (b *accBackend) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	// Apply one-shot delays outside the lock so other requests keep flowing.
+	b.mu.Lock()
+	var delay time.Duration
+	for i, d := range b.delays {
+		if (d.method == "" || d.method == r.Method) && strings.HasPrefix(r.URL.Path, d.pathPrefix) {
+			b.delays = append(b.delays[:i], b.delays[i+1:]...)
+			delay = d.delay
+			break
+		}
+	}
+	b.mu.Unlock()
+	if delay > 0 {
+		// Consume the body first: net/http only detects a client disconnect
+		// (cancelling r.Context) once the request body has been fully read.
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		select {
+		case <-time.After(delay):
+		case <-r.Context().Done():
+			return // client gone: abandon without side effects
+		}
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.reqCount++
