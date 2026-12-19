@@ -2,11 +2,7 @@
 
 An AI-driven Terraform provider built on `terraform-plugin-framework` (Protocol v6) that delegates resource lifecycle, data source reads, and imperative actions directly to any user-configured headless agent CLI (`pi`, `claude`, `codex`, `copilot`, or a custom script).
 
-Dynamic value conversion and managed-field masking use [`github.com/magodo/terraform-plugin-framework-helper`](https://github.com/magodo/terraform-plugin-framework-helper).
-
 ## Documentation
-
-Schema reference, usage examples, and import guides are generated from the Go schema via [`terraform-plugin-framework-docs`](https://github.com/magodo/terraform-plugin-framework-docs):
 
 - [Provider (`ai`)](docs/index.md)
 - [Resource (`ai_resource`)](docs/resources/resource.md) — strict & flexible properties, ownership mask, Resource Identity, and import by `id` or `identity`
