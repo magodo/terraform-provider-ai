@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
+	tffwdocs "github.com/magodo/terraform-plugin-framework-docs"
 	"github.com/magodo/terraform-plugin-framework-helper/dynamic"
 	"github.com/magodo/terraform-plugin-framework-helper/jsonset"
 	"github.com/magodo/terraform-provider-ai/internal/agent"
@@ -26,6 +27,7 @@ var (
 	_ action.Action                   = (*aiAction)(nil)
 	_ action.ActionWithConfigure      = (*aiAction)(nil)
 	_ action.ActionWithValidateConfig = (*aiAction)(nil)
+	_ tffwdocs.ActionWithRenderOption = (*aiAction)(nil)
 )
 
 // NewAIAction constructs the ai_action implementation.
@@ -48,7 +50,8 @@ type actionModel struct {
 
 func aiActionSchema() actionschema.Schema {
 	return actionschema.Schema{
-		Description: "An imperative remote action executed by an AI agent.",
+		Description:         "An imperative remote action executed by an AI agent.",
+		MarkdownDescription: "Executes an imperative remote action (Terraform 1.14+) using an AI agent, either standalone (`terraform apply -invoke=action.ai_action.<name>`) or via a resource `lifecycle { action_trigger { ... } }` block.",
 		Attributes: map[string]actionschema.Attribute{
 			"action": actionschema.StringAttribute{
 				Required:    true,
@@ -71,8 +74,8 @@ func aiActionSchema() actionschema.Schema {
 				Description: "Optional per-action prompt passed to the agent in addition to provider prompt.",
 			},
 			"fast_path": actionschema.BoolAttribute{
-				Optional:    true,
-				Description: "Enable or disable deterministic fast-path caching for this action (overrides provider fast_path; defaults to false).",
+				Optional:            true,
+				MarkdownDescription: "Enable or disable deterministic fast-path caching (`invoke_command`) for this action (overrides provider `fast_path`; defaults to `false`).",
 			},
 		},
 	}
@@ -84,6 +87,43 @@ func (a *aiAction) Metadata(_ context.Context, req action.MetadataRequest, resp 
 
 func (a *aiAction) Schema(_ context.Context, _ action.SchemaRequest, resp *action.SchemaResponse) {
 	resp.Schema = aiActionSchema()
+}
+
+func (a *aiAction) RenderOption() tffwdocs.ActionRenderOption {
+	return tffwdocs.ActionRenderOption{
+		Examples: []tffwdocs.Example{
+			{
+				Header: "Triggered on Resource Lifecycle",
+				HCL: `
+resource "ai_resource" "app" {
+  kind = "demo/app"
+  properties = {
+    name = "payments"
+  }
+
+  lifecycle {
+    action_trigger {
+      events  = [after_create, after_update]
+      actions = [action.ai_action.verify]
+    }
+  }
+}
+
+action "ai_action" "verify" {
+  config {
+    target_id = ai_resource.app.id
+    kind      = "demo/app"
+    action    = "verify_health"
+    parameters = {
+      timeout_seconds = 30
+    }
+    prompt = "Retry briefly during cold start and report root cause if unhealthy."
+  }
+}
+`,
+			},
+		},
+	}
 }
 
 func (a *aiAction) Configure(_ context.Context, req action.ConfigureRequest, resp *action.ConfigureResponse) {

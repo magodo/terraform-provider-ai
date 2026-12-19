@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
+	tffwdocs "github.com/magodo/terraform-plugin-framework-docs"
 	"github.com/magodo/terraform-plugin-framework-helper/dynamic"
 	"github.com/magodo/terraform-plugin-framework-helper/jsonset"
 	"github.com/magodo/terraform-provider-ai/internal/agent"
@@ -23,8 +24,9 @@ import (
 const dataSourceListTypeName = "ai_resources"
 
 var (
-	_ datasource.DataSource              = (*aiDataSources)(nil)
-	_ datasource.DataSourceWithConfigure = (*aiDataSources)(nil)
+	_ datasource.DataSource               = (*aiDataSources)(nil)
+	_ datasource.DataSourceWithConfigure  = (*aiDataSources)(nil)
+	_ tffwdocs.DataSourceWithRenderOption = (*aiDataSources)(nil)
 )
 
 // NewAIDataSources constructs the plural ai_resources data source implementation.
@@ -47,7 +49,8 @@ type dataSourceListModel struct {
 
 func aiDataSourcesSchema() schema.Schema {
 	return schema.Schema{
-		Description: "Lists or queries zero or more existing remote objects using an AI agent.",
+		Description:         "Lists or queries zero or more existing remote objects using an AI agent.",
+		MarkdownDescription: "Lists or queries **zero or more** existing remote objects using an AI agent. `output` is always a JSON array (returning `[]` when nothing matches rather than failing).",
 		Attributes: map[string]schema.Attribute{
 			"parent_id": schema.StringAttribute{
 				Optional:    true,
@@ -83,6 +86,24 @@ func (d *aiDataSources) Metadata(_ context.Context, req datasource.MetadataReque
 
 func (d *aiDataSources) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = aiDataSourcesSchema()
+}
+
+func (d *aiDataSources) RenderOption() tffwdocs.DataSourceRenderOption {
+	return tffwdocs.DataSourceRenderOption{
+		Examples: []tffwdocs.Example{
+			{
+				Header: "List Matching Objects",
+				HCL: `
+data "ai_resources" "demo_rgs" {
+  kind = "Microsoft.Resources/resourceGroups"
+  query = {
+    name_prefix = "demo-"
+  }
+}
+`,
+			},
+		},
+	}
 }
 
 func (d *aiDataSources) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {

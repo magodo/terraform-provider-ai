@@ -20,6 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
+	tffwdocs "github.com/magodo/terraform-plugin-framework-docs"
 	"github.com/magodo/terraform-plugin-framework-helper/dynamic"
 	"github.com/magodo/terraform-provider-ai/internal/agent"
 	"github.com/magodo/terraform-provider-ai/internal/protocol"
@@ -32,11 +33,12 @@ const (
 )
 
 var (
-	_ resource.Resource                = (*aiResource)(nil)
-	_ resource.ResourceWithConfigure   = (*aiResource)(nil)
-	_ resource.ResourceWithModifyPlan  = (*aiResource)(nil)
-	_ resource.ResourceWithIdentity    = (*aiResource)(nil)
-	_ resource.ResourceWithImportState = (*aiResource)(nil)
+	_ resource.Resource                 = (*aiResource)(nil)
+	_ resource.ResourceWithConfigure    = (*aiResource)(nil)
+	_ resource.ResourceWithModifyPlan   = (*aiResource)(nil)
+	_ resource.ResourceWithIdentity     = (*aiResource)(nil)
+	_ resource.ResourceWithImportState  = (*aiResource)(nil)
+	_ tffwdocs.ResourceWithRenderOption = (*aiResource)(nil)
 )
 
 // NewAIResource constructs the ai_resource implementation.
@@ -62,6 +64,10 @@ type resourceModel struct {
 func aiResourceSchema() schema.Schema {
 	return schema.Schema{
 		Description: "A single remote object managed by an AI agent.",
+		MarkdownDescription: "A single remote object managed by an AI agent.\n\n" +
+			"Terraform tracks managed keys in `properties` via an ownership mask stored in private state: unmanaged remote fields remain visible in `output` without causing drift, and removing a key from `properties` relinquishes ownership without resetting the remote value.\n\n" +
+			"By default (`flexible_properties = false`), `properties` is projected strictly from `output` by exact key path. Opting in to `flexible_properties = true` lets the agent map custom key shapes between `properties` and `output` (bypassing raw-output fast-path read/create/update).\n\n" +
+			"Supports import both by deterministic `id` string and by `identity` (`id`, `kind`, `parent_id`, and arbitrary `key=value` `attributes`). In both modes, 0 matches, >1 matches, or any ambiguity across kinds or scopes fails with an error. Adopting configured `properties` that already match the imported `output` completes in-place with zero remote writes.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:    true,
@@ -142,6 +148,68 @@ func aiResourceIdentitySchema() identityschema.Schema {
 
 func (r *aiResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = aiResourceIdentitySchema()
+}
+
+func (r *aiResource) RenderOption() tffwdocs.ResourceRenderOption {
+	return tffwdocs.ResourceRenderOption{
+		Examples: []tffwdocs.Example{
+			{
+				Header: "Strict Properties (Default)",
+				HCL: `
+resource "ai_resource" "repo" {
+  parent_id = "my-org"
+  kind      = "github/repository"
+
+  properties = {
+    name        = "demo-service"
+    description = "Managed by terraform-provider-ai"
+    visibility  = "private"
+  }
+}
+`,
+			},
+			{
+				Header: "Flexible Properties (Opt-In)",
+				HCL: `
+resource "ai_resource" "storage" {
+  parent_id           = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/demo-rg"
+  kind                = "Microsoft.Storage/storageAccounts"
+  flexible_properties = true
+
+  properties = {
+    name            = "stdemo01"
+    location        = "eastus"
+    sku             = "Standard_LRS"
+    min_tls_version = "TLS1_2"
+  }
+}
+`,
+			},
+		},
+		ImportId: &tffwdocs.ImportId{
+			Format:    "<deterministic remote resource id>",
+			ExampleId: "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/demo-rg",
+		},
+		IdentityExamples: []tffwdocs.Example{
+			{
+				Header:      "Import by Arbitrary Identity Attributes",
+				Description: "Combine `kind`, optional `parent_id`, and arbitrary `key=value` pairs in `attributes` that together uniquely identify a single remote object.",
+				HCL: `
+kind       = "adguard/dns_rewrite"
+parent_id  = "adguard/rewrites"
+attributes = ["domain=app.demo.internal", "answer=127.0.0.1"]
+`,
+			},
+			{
+				Header: "Import by Canonical Identity",
+				HCL: `
+id        = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/demo-rg"
+kind      = "Microsoft.Resources/resourceGroups"
+parent_id = "/subscriptions/00000000-0000-0000-0000-000000000000"
+`,
+			},
+		},
+	}
 }
 
 func canonicalResourceIdentity(id, kind, parentID types.String) resourceIdentityModel {

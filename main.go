@@ -8,6 +8,8 @@ import (
 	"github.com/magodo/terraform-provider-ai/internal/provider"
 )
 
+//go:generate go run ./internal/tools/gendoc
+
 var version = "dev"
 
 func main() {

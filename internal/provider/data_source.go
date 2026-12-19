@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
+	tffwdocs "github.com/magodo/terraform-plugin-framework-docs"
 	"github.com/magodo/terraform-plugin-framework-helper/dynamic"
 	"github.com/magodo/terraform-plugin-framework-helper/jsonset"
 	"github.com/magodo/terraform-provider-ai/internal/agent"
@@ -23,8 +24,9 @@ import (
 const dataSourceTypeName = "ai_resource"
 
 var (
-	_ datasource.DataSource              = (*aiDataSource)(nil)
-	_ datasource.DataSourceWithConfigure = (*aiDataSource)(nil)
+	_ datasource.DataSource               = (*aiDataSource)(nil)
+	_ datasource.DataSourceWithConfigure  = (*aiDataSource)(nil)
+	_ tffwdocs.DataSourceWithRenderOption = (*aiDataSource)(nil)
 )
 
 // NewAIDataSource constructs the ai_resource data source implementation.
@@ -48,7 +50,8 @@ type dataSourceModel struct {
 
 func aiDataSourceSchema() schema.Schema {
 	return schema.Schema{
-		Description: "Reads an existing remote object or query result using an AI agent.",
+		Description:         "Reads a single existing remote object using an AI agent.",
+		MarkdownDescription: "Reads **exactly one** existing remote object by `id` or `query` using an AI agent. Returns an error diagnostic if 0 objects match or if more than 1 object matches ambiguously; use `data \"ai_resources\"` for 0..N collection queries.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Optional:    true,
@@ -89,6 +92,34 @@ func (d *aiDataSource) Metadata(_ context.Context, req datasource.MetadataReques
 
 func (d *aiDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = aiDataSourceSchema()
+}
+
+func (d *aiDataSource) RenderOption() tffwdocs.DataSourceRenderOption {
+	return tffwdocs.DataSourceRenderOption{
+		Examples: []tffwdocs.Example{
+			{
+				Header: "Lookup by ID",
+				HCL: `
+data "ai_resource" "existing_rg" {
+  kind = "Microsoft.Resources/resourceGroups"
+  id   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/existing-rg"
+}
+`,
+			},
+			{
+				Header: "Lookup by Query",
+				HCL: `
+data "ai_resource" "existing_vnet" {
+  parent_id = data.ai_resource.existing_rg.id
+  kind      = "Microsoft.Network/virtualNetworks"
+  query = {
+    name = "vnet-existing"
+  }
+}
+`,
+			},
+		},
+	}
 }
 
 func (d *aiDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {

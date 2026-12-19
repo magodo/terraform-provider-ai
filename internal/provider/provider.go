@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
+	tffwdocs "github.com/magodo/terraform-plugin-framework-docs"
 	"github.com/magodo/terraform-plugin-framework-helper/dynamic"
 	"github.com/magodo/terraform-provider-ai/internal/agent"
 	"github.com/magodo/terraform-provider-ai/internal/protocol"
@@ -25,6 +26,7 @@ var (
 	_ provider.Provider                   = (*aiProvider)(nil)
 	_ provider.ProviderWithValidateConfig = (*aiProvider)(nil)
 	_ provider.ProviderWithActions        = (*aiProvider)(nil)
+	_ tffwdocs.ProviderWithRenderOption   = (*aiProvider)(nil)
 )
 
 type aiProvider struct {
@@ -46,36 +48,38 @@ func (p *aiProvider) Metadata(_ context.Context, _ provider.MetadataRequest, res
 func (p *aiProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "An AI-driven Terraform provider that delegates resource lifecycle operations to a pre-installed agent CLI.",
+		MarkdownDescription: "An AI-driven Terraform provider that delegates resource, data source, and action operations to any user-configured headless agent CLI (`pi`, `claude`, `codex`, `copilot`, or a custom script).\n\n" +
+			"Each provider alias defines one agent CLI and one target operating context (`settings` + `prompt`) shared by every resource, data source, and action referencing that alias.",
 		Attributes: map[string]schema.Attribute{
 			"settings": schema.DynamicAttribute{
-				Optional:    true,
-				Description: "Arbitrary provider context (platform, scope, auth, conventions, etc.) passed in the prompt to every resource operation.",
+				Optional:            true,
+				MarkdownDescription: "Arbitrary provider context (platform, scope, endpoint, authentication hints, conventions, etc.) passed in `provider_context.settings` to every operation and used to partition the fast-path cache.",
 			},
 			"prompt": schema.StringAttribute{
-				Optional:    true,
-				Description: "Optional additional prompt applied to every resource and data source managed by this provider.",
+				Optional:            true,
+				MarkdownDescription: "Optional additional prompt applied to every resource, data source, and action under this provider alias.",
 			},
 			"fast_path": schema.BoolAttribute{
-				Optional:    true,
-				Description: "Enable deterministic fast-path caching for resources and data sources by default (defaults to false; overridden by resource/data source fast_path).",
+				Optional:            true,
+				MarkdownDescription: "Enable deterministic fast-path caching for resources, data sources, and actions by default (defaults to `false`; overridden by per-resource, per-data-source, or per-action `fast_path`). Cache location defaults to `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` and can be overridden via `TF_AI_CACHE_DIR` (or set to `off` to disable globally).",
 			},
 			"flexible_properties": schema.BoolAttribute{
-				Optional:    true,
-				Description: "Allow user-defined property naming/structure mapped by the agent via new_state.properties (defaults to false, meaning strict exact-key projection from new_state.output; overridden by resource flexible_properties).",
+				Optional:            true,
+				MarkdownDescription: "Opt in to agent-mapped `new_state.properties` (allowing user-chosen key names/structure and semantic formatting) instead of strict exact-key projection from `new_state.output`. Defaults to `false` (strict); overridden by resource-level `flexible_properties`.",
 			},
 		},
 		Blocks: map[string]schema.Block{
 			"agent": schema.SingleNestedBlock{
-				Description: "Headless agent CLI configuration.",
+				MarkdownDescription: "Headless agent CLI configuration. The prompt is sent on stdin by default, or substituted wherever `{{prompt}}` appears in `args`. The CLI must print a single JSON response object (optionally wrapped in a markdown code fence) to stdout.",
 				Attributes: map[string]schema.Attribute{
 					"path": schema.StringAttribute{
-						Required:    true,
-						Description: "Executable name on PATH or filesystem path to the agent CLI (for example: pi, claude, codex).",
+						Required:            true,
+						MarkdownDescription: "Executable name on `PATH` or filesystem path to the agent CLI (for example: `pi`, `claude`, `codex`, `copilot`).",
 					},
 					"args": schema.ListAttribute{
-						Optional:    true,
-						ElementType: types.StringType,
-						Description: "CLI arguments passed to the agent executable. The prompt is sent on stdin by default, or substituted wherever {{prompt}} appears in args.",
+						Optional:            true,
+						ElementType:         types.StringType,
+						MarkdownDescription: "CLI arguments passed to the agent executable. The prompt is sent on stdin by default, or substituted wherever `{{prompt}}` appears in `args`.",
 					},
 				},
 			},
@@ -99,6 +103,48 @@ func (p *aiProvider) Resources(_ context.Context) []func() resource.Resource {
 func (p *aiProvider) Actions(_ context.Context) []func() action.Action {
 	return []func() action.Action{
 		NewAIAction,
+	}
+}
+
+func (p *aiProvider) RenderOption() tffwdocs.ProviderRenderOption {
+	return tffwdocs.ProviderRenderOption{
+		Examples: []tffwdocs.Example{
+			{
+				Header: "Basic Configuration",
+				HCL: `
+provider "ai" {
+  agent {
+    path = "pi"
+    args = ["--print", "--no-session"]
+  }
+
+  settings = {
+    platform = "GitHub"
+    org      = "my-org"
+  }
+}
+`,
+			},
+			{
+				Header: "With Fast Path and Provider Prompt",
+				HCL: `
+provider "ai" {
+  fast_path = true
+  prompt    = "Prefer idempotent API calls and never recreate resources on in-place updates."
+
+  agent {
+    path = "copilot"
+    args = ["--silent", "--no-ask-user", "--allow-all", "--no-sandbox"]
+  }
+
+  settings = {
+    platform = "Caddy Admin API"
+    base_url = "http://127.0.0.1:2019"
+  }
+}
+`,
+			},
+		},
 	}
 }
 
