@@ -1,0 +1,29 @@
+http:
+  pprof:
+    port: 6060
+    enabled: false
+  address: 0.0.0.0:3000
+  session_ttl: 720h
+users: []
+auth_attempts: 5
+block_auth_min: 15
+http_proxy: ""
+language: ""
+theme: auto
+dns:
+  bind_hosts:
+    - 0.0.0.0
+  port: 15353
+  anonymize_client_ip: false
+  ratelimit: 20
+  upstream_dns:
+    - 1.1.1.1
+    - 8.8.8.8
+  bootstrap_dns:
+    - 1.1.1.1
+    - 8.8.8.8
+filtering:
+  protection_enabled: true
+  filtering_enabled: true
+  rewrites: []
+schema_version: 29

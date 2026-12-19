@@ -1,0 +1,44 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: tf-demo-caddy
+    command: ["caddy", "run", "--config", "/etc/caddy/caddy.json"]
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:2019:2019"
+    volumes:
+      - ./caddy/caddy.json:/etc/caddy/caddy.json:ro
+    networks:
+      - demo-net
+
+  adguard:
+    image: adguard/adguardhome:v1.0.2
+    container_name: tf-demo-adguard
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ ! -f /opt/adguardhome/conf/AdGuardHome.yaml ]; then
+          cp /seed/AdGuardHome.yaml /opt/adguardhome/conf/AdGuardHome.yaml
+        fi
+        exec /opt/adguardhome/AdGuardHome --no-check-update \
+          -c /opt/adguardhome/conf/AdGuardHome.yaml \
+          -w /opt/adguardhome/work
+    ports:
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:15353:15353/udp"
+      - "127.0.0.1:15353:15353/tcp"
+    volumes:
+      - ./adguard/AdGuardHome.yaml:/seed/AdGuardHome.yaml:ro
+      - adguard-conf:/opt/adguardhome/conf
+      - adguard-work:/opt/adguardhome/work
+    networks:
+      - demo-net
+
+volumes:
+  adguard-conf:
+  adguard-work:
+
+networks:
+  demo-net:
+    name: tf-ai-demo-net
