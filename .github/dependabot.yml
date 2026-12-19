@@ -1,0 +1,27 @@
+# Dependabot keeps Go modules and pinned GitHub Actions up to date.
+# https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # Batch the Terraform plugin SDK family into a single PR.
+      terraform-plugin:
+        patterns:
+          - "github.com/hashicorp/terraform-plugin-*"
+      # Batch golang.org/x/* and google.golang.org/* into a single PR.
+      golang-x:
+        patterns:
+          - "golang.org/x/*"
+          - "google.golang.org/*"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"
