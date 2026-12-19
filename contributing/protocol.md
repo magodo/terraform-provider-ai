@@ -11,6 +11,6 @@ Each lifecycle hook invokes the configured agent CLI directly with a JSON envelo
 | `ReadDataSource` | `type_name`, `config` | `{"state": {"id"*, "kind", "output"}, "diagnostics": [...]}` (*`id` required for `ai_resource`, omitted for `ai_resources`) |
 | `InvokeAction` | `action_type`, `config` | `{"message", "output"?, "diagnostics": [...]}` |
 
-- Structural checks run locally in `ValidateConfig`; semantic validation and replacement planning run in `PlanResourceChange`.
+- Structural checks run locally in `ValidateConfig` with no agent call (provider: `agent.path` non-empty; `ai_resource`: `properties` must be an object or map; `ai_action`: `action` non-empty). Semantic validation and replacement planning run in `PlanResourceChange`.
 - Unknown Terraform values are encoded as `null` in the request JSON and listed explicitly in `unknown_paths`.
 - Create, update, and delete all use `ApplyResourceChange` (`prior_state == null` for create, `planned_state == null` for delete, both non-null for in-place update).

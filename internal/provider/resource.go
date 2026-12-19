@@ -20,6 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	tffwdocs "github.com/magodo/terraform-plugin-framework-docs"
@@ -42,12 +43,13 @@ const (
 )
 
 var (
-	_ resource.Resource                 = (*aiResource)(nil)
-	_ resource.ResourceWithConfigure    = (*aiResource)(nil)
-	_ resource.ResourceWithModifyPlan   = (*aiResource)(nil)
-	_ resource.ResourceWithIdentity     = (*aiResource)(nil)
-	_ resource.ResourceWithImportState  = (*aiResource)(nil)
-	_ tffwdocs.ResourceWithRenderOption = (*aiResource)(nil)
+	_ resource.Resource                   = (*aiResource)(nil)
+	_ resource.ResourceWithConfigure      = (*aiResource)(nil)
+	_ resource.ResourceWithModifyPlan     = (*aiResource)(nil)
+	_ resource.ResourceWithIdentity       = (*aiResource)(nil)
+	_ resource.ResourceWithImportState    = (*aiResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*aiResource)(nil)
+	_ tffwdocs.ResourceWithRenderOption   = (*aiResource)(nil)
 )
 
 // NewAIResource constructs the ai_resource implementation.
@@ -294,6 +296,50 @@ func (r *aiResource) Metadata(_ context.Context, req resource.MetadataRequest, r
 
 func (r *aiResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = aiResourceSchema()
+}
+
+// ValidateConfig performs local structural checks before any agent call:
+// properties must be an object or map (the ownership mask and every agent RPC
+// treat it as a JSON object). Unknown values are checked later, once known.
+func (r *aiResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var props types.Dynamic
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("properties"), &props)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if props.IsNull() || props.IsUnknown() || props.IsUnderlyingValueNull() || props.IsUnderlyingValueUnknown() {
+		return
+	}
+	switch props.UnderlyingValue().(type) {
+	case basetypes.ObjectValue, basetypes.MapValue:
+		return
+	default:
+		resp.Diagnostics.AddAttributeError(
+			path.Root("properties"),
+			"Invalid properties",
+			fmt.Sprintf("properties must be an object (for example { name = \"demo\" }) or a map, got a %s.", terraformTypeName(props.UnderlyingValue())),
+		)
+	}
+}
+
+// terraformTypeName returns a user-facing Terraform type name for a value.
+func terraformTypeName(v attr.Value) string {
+	switch v.(type) {
+	case basetypes.StringValue:
+		return "string"
+	case basetypes.NumberValue, basetypes.Int64Value, basetypes.Float64Value:
+		return "number"
+	case basetypes.BoolValue:
+		return "bool"
+	case basetypes.ListValue:
+		return "list"
+	case basetypes.TupleValue:
+		return "tuple"
+	case basetypes.SetValue:
+		return "set"
+	default:
+		return fmt.Sprintf("%T", v)
+	}
 }
 
 func (r *aiResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
