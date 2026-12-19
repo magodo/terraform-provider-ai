@@ -70,6 +70,7 @@ type fastPathCacheFile struct {
 type fastPathScope struct {
 	Kind         string
 	IsDataSource bool
+	IsList       bool
 	HasID        bool
 	HasParentID  bool
 	QueryShape   string
@@ -204,11 +205,15 @@ func (s fastPathScope) fileBaseName() string {
 		return "resource"
 	}
 
-	canonical := fmt.Sprintf("id=%t|parent=%t|q=%s", s.HasID, s.HasParentID, s.QueryShape)
+	prefix := "data"
+	if s.IsList {
+		prefix = "list"
+	}
+	canonical := fmt.Sprintf("type=%s|id=%t|parent=%t|q=%s", prefix, s.HasID, s.HasParentID, s.QueryShape)
 	sum := sha256.Sum256([]byte(canonical))
 	hashSuffix := hex.EncodeToString(sum[:6]) // 12 hex chars
 
-	parts := []string{"data"}
+	parts := []string{prefix}
 	if s.HasID {
 		parts = append(parts, "id")
 	}
@@ -224,7 +229,11 @@ func (s fastPathScope) fileBaseName() string {
 		}
 	}
 	if len(parts) == 1 {
-		parts = append(parts, "singleton")
+		if s.IsList {
+			parts = append(parts, "all")
+		} else {
+			parts = append(parts, "singleton")
+		}
 	}
 
 	label := sanitizePathSegment(strings.Join(parts, "_"))
@@ -892,14 +901,21 @@ func runFastPathRead(ctx context.Context, template []string, vars fastPathVars) 
 }
 
 // runFastPathDataRead executes a cached data-source read_command template and
-// returns the raw JSON object or array printed to stdout on exit 0.
-func runFastPathDataRead(ctx context.Context, template []string, vars fastPathVars) (json.RawMessage, error) {
+// returns the raw JSON object (when expectArray is false) or JSON array (when
+// expectArray is true) printed to stdout on exit 0.
+func runFastPathDataRead(ctx context.Context, template []string, vars fastPathVars, expectArray bool) (json.RawMessage, error) {
 	raw, err := runFastPathCommandFor(ctx, template, cmdKindDataRead, vars, fastPathReadTimeout)
 	if err != nil {
 		return nil, err
 	}
-	if !protocol.IsJSONObjectOrArray(raw) {
-		return nil, errors.New("fast-path stdout was not a JSON object or array")
+	if expectArray {
+		if !protocol.IsJSONArray(raw) {
+			return nil, errors.New("fast-path stdout was not a JSON array")
+		}
+	} else {
+		if !protocol.IsJSONObject(raw) {
+			return nil, errors.New("fast-path stdout was not a JSON object")
+		}
 	}
 	return json.RawMessage(raw), nil
 }

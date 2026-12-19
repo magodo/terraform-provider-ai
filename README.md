@@ -66,16 +66,17 @@ resource "ai_resource" "docs" {
 
 Dynamic value conversion and managed-field masking use [`github.com/magodo/terraform-plugin-framework-helper`](https://github.com/magodo/terraform-plugin-framework-helper).
 
-## Data Source Schema (`data "ai_resource"`)
+## Data Sources (`data "ai_resource"` & `data "ai_resources"`)
+
+Use **`data "ai_resource"`** (singular) to fetch **exactly one** object (0 or >1 matches returns an error), and **`data "ai_resources"`** (plural) to list or query **0 or more** objects (`output` is always a list, returning `[]` when nothing matches):
 
 ```hcl
-# Look up by ID:
+# Singular: fetch one object by ID or query
 data "ai_resource" "existing_rg" {
   kind = "Microsoft.Resources/resourceGroups"
   id   = "/subscriptions/${var.subscription_id}/resourceGroups/rg-existing"
 }
 
-# Or look up by parent_id + query:
 data "ai_resource" "existing_vnet" {
   parent_id = data.ai_resource.existing_rg.id
   kind      = "Microsoft.Network/virtualNetworks"
@@ -83,14 +84,18 @@ data "ai_resource" "existing_vnet" {
     name = "vnet-existing"
   }
 }
+
+# Plural: list/query 0..N objects (returns [] when no matches)
+data "ai_resources" "acctest_rgs" {
+  kind = "Microsoft.Resources/resourceGroups"
+  query = {
+    name_prefix = "acctest"
+  }
+}
 ```
 
-- **`kind` (required string)**: platform-qualified object or query type.
-- **`id` (optional, computed string)**: known remote identifier to look up; populated from the observed object when omitted.
-- **`parent_id` (optional string)**: parent scope or container for the lookup.
-- **`query` (optional dynamic)**: lookup parameters or filters identifying the remote object.
-- **`output` (computed dynamic)**: full state-safe remote API representation (object or array) observed by the agent.
-- **`fast_path` (optional bool)**: overrides the provider’s `fast_path` setting for this data source.
+- **`data "ai_resource"`**: `kind` (required), `id` (optional, computed), `parent_id` (optional), `query` (optional dynamic), `output` (computed dynamic JSON **object**), `fast_path` (optional bool).
+- **`data "ai_resources"`**: `kind` (required), `parent_id` (optional), `query` (optional dynamic), `output` (computed dynamic JSON **array**, `[]` when empty), `fast_path` (optional bool).
 
 ## Protocol v6 Agent Contract
 
@@ -101,7 +106,7 @@ Each resource and data source lifecycle hook invokes the agent CLI directly with
 | `PlanResourceChange` | `type_name`, `prior_state`, `proposed_new_state`, `config` | `{"requires_replace": [...], "diagnostics": [...]}` |
 | `ReadResource` | `type_name`, `current_state` | `{"new_state": {"id", "kind", "output"} \| null, "diagnostics": [...]}` |
 | `ApplyResourceChange` | `type_name`, `prior_state`, `planned_state`, `config` | `{"new_state": {"id", "kind", "output"} \| null, "diagnostics": [...]}` |
-| `ReadDataSource` | `type_name`, `config` | `{"state": {"id", "kind", "output"}, "diagnostics": [...]}` |
+| `ReadDataSource` | `type_name`, `config` | `{"state": {"id"*, "kind", "output"}, "diagnostics": [...]}` (*`id` required for `ai_resource`, omitted for `ai_resources`) |
 
 - Structural checks run locally in `ValidateConfig`; semantic validation and replacement planning run in `PlanResourceChange`.
 

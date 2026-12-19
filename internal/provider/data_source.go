@@ -244,7 +244,7 @@ func (d *aiDataSource) tryFastPathRead(ctx context.Context, cfg *dataSourceModel
 	}
 
 	start := time.Now()
-	outputJSON, err := runFastPathDataRead(ctx, entry.ReadCommand, vars)
+	outputJSON, err := runFastPathDataRead(ctx, entry.ReadCommand, vars, false)
 	if err != nil {
 		tflog.Debug(ctx, "Fast-path ReadDataSource fallback to agent", map[string]any{
 			"kind":        kind,
@@ -395,8 +395,8 @@ func parseDataSourceState(raw json.RawMessage, expectedKind, expectedParentID, e
 	if expectedParentID != "" && ds.ParentID != "" && ds.ParentID != expectedParentID {
 		return protocol.DataSourceState{}, fmt.Errorf("state.parent_id %q does not match expected parent_id %q", ds.ParentID, expectedParentID)
 	}
-	if !protocol.IsJSONObjectOrArray(ds.Output) {
-		return protocol.DataSourceState{}, errors.New("state.output must be a JSON object or array")
+	if !protocol.IsJSONObject(ds.Output) {
+		return protocol.DataSourceState{}, errors.New("state.output must be a JSON object")
 	}
 	return ds, nil
 }

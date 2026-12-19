@@ -100,11 +100,11 @@ Response JSON schema:
 {"new_state": {"id": "<stable remote id>", "kind": "<kind>", "output": {...}} | null, "diagnostics": []}`,
 
 	protocol.MethodReadDataSource: `RPC: ReadDataSource
-Read an existing remote object or query result described by request.config (kind, and optional id, parent_id, query) using local tools. Do NOT modify any remote resource.
-Return the stable remote identifier in state.id (matching request.config.id if provided) and the full state-safe remote JSON representation (object or array) in state.output.
-If the requested object does not exist, is ambiguous, or cannot be read, return an ERROR diagnostic (do not return null state without an ERROR diagnostic).
-Response JSON schema:
-{"state": {"id": "<stable remote id>", "kind": "<same kind>", "output": {...}|[...]}, "diagnostics": []}`,
+Read existing remote state described by request.config using local tools. Do NOT modify any remote resource.
+- When request.type_name is "ai_resource" (singular): fetch EXACTLY ONE object. Return its stable remote identifier in state.id (matching request.config.id if provided) and the full state-safe JSON object in state.output. If 0 objects match, >1 objects match ambiguously, or the read fails, return an ERROR diagnostic.
+  Response JSON schema: {"state": {"id": "<stable remote id>", "kind": "<same kind>", "output": {...}}, "diagnostics": []}
+- When request.type_name is "ai_resources" (plural collection): list/query 0 or more matching objects. Return a JSON array in state.output (return [] when 0 objects match — do NOT return an error for 0 matches). Return an ERROR diagnostic only on actual failures (authentication, network, CLI failure, invalid query).
+  Response JSON schema: {"state": {"kind": "<same kind>", "output": [...]}, "diagnostics": []}`,
 }
 
 var fastPathMethodInstructions = map[string]string{
@@ -122,8 +122,8 @@ Supported placeholders (no bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, 
 - On update: update_command (if a single shell-free command safely patches/updates only owned fields without resetting omitted keys), read_command, immutable_paths, known_keys, and compact notes.
 - On delete: delete_command (shell-free argv with placeholders that deletes the resource) and optional notes.`,
 
-	protocol.MethodReadDataSource: `Whenever a single direct shell-free command produces the exact JSON for state.output on exit 0 and honors every configured query key, also include a top-level "fast_path" object:
-{"read_command": ["<exe>", "..."], "id_path": "id", "notes": "..."}
+	protocol.MethodReadDataSource: `Whenever a single direct shell-free command produces the exact JSON for state.output on exit 0 (object for "ai_resource", array for "ai_resources") and honors every configured query key, also include a top-level "fast_path" object:
+{"read_command": ["<exe>", "..."], "id_path": "id", "notes": "..."} (id_path applies only to singular "ai_resource").
 Supported placeholders (no bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, {{kind}}, {{query.<key>}}, {{settings.<key>}}.`,
 }
 

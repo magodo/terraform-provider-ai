@@ -246,9 +246,16 @@ type ReadDataSourceResponse struct {
 	Diagnostics []Diagnostic    `json:"diagnostics,omitempty"`
 }
 
-// DataSourceState is the JSON representation of an ai_resource data source state.
+// DataSourceState is the JSON representation of a singular ai_resource data source state.
 type DataSourceState struct {
 	ID       string          `json:"id"`
+	ParentID string          `json:"parent_id,omitempty"`
+	Kind     string          `json:"kind"`
+	Output   json.RawMessage `json:"output"`
+}
+
+// DataSourceListState is the JSON representation of a plural ai_resources data source state.
+type DataSourceListState struct {
 	ParentID string          `json:"parent_id,omitempty"`
 	Kind     string          `json:"kind"`
 	Output   json.RawMessage `json:"output"`
@@ -275,8 +282,8 @@ func IsJSONObject(raw []byte) bool {
 	return len(trimmed) > 0 && trimmed[0] == '{' && json.Valid(trimmed)
 }
 
-// IsJSONObjectOrArray reports whether raw is a valid JSON object or array.
-func IsJSONObjectOrArray(raw []byte) bool {
+// IsJSONArray reports whether raw starts with '[' and is valid JSON.
+func IsJSONArray(raw []byte) bool {
 	trimmed := bytes.TrimSpace(raw)
-	return len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid(trimmed)
+	return len(trimmed) > 0 && trimmed[0] == '[' && json.Valid(trimmed)
 }

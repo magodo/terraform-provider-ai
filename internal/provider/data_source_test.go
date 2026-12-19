@@ -28,10 +28,10 @@ func TestParseDataSourceStateValidation(t *testing.T) {
 			wantErr:      false,
 		},
 		{
-			name:         "valid array output",
+			name:         "array output rejected for singular ai_resource",
 			raw:          `{"id":"list/all","kind":"demo/items","output":[{"name":"a"},{"name":"b"}]}`,
 			expectedKind: "demo/items",
-			wantErr:      false,
+			wantErr:      true,
 		},
 		{
 			name:         "id mismatch rejected when configured",
@@ -70,6 +70,60 @@ func TestParseDataSourceStateValidation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := parseDataSourceState([]byte(tt.raw), tt.expectedKind, tt.expectedParentID, tt.expectedID)
+			if tt.wantErr && err == nil {
+				t.Fatalf("expected error for %s", tt.raw)
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestParseDataSourceListStateValidation(t *testing.T) {
+	tests := []struct {
+		name             string
+		raw              string
+		expectedKind     string
+		expectedParentID string
+		wantErr          bool
+	}{
+		{
+			name:         "empty array succeeds",
+			raw:          `{"kind":"demo/item","output":[]}`,
+			expectedKind: "demo/item",
+			wantErr:      false,
+		},
+		{
+			name:         "populated array succeeds",
+			raw:          `{"kind":"demo/item","output":[{"name":"a"},{"name":"b"}]}`,
+			expectedKind: "demo/item",
+			wantErr:      false,
+		},
+		{
+			name:         "object output rejected for plural ai_resources",
+			raw:          `{"kind":"demo/item","output":{"name":"a"}}`,
+			expectedKind: "demo/item",
+			wantErr:      true,
+		},
+		{
+			name:         "kind mismatch rejected",
+			raw:          `{"kind":"demo/other","output":[]}`,
+			expectedKind: "demo/item",
+			wantErr:      true,
+		},
+		{
+			name:             "parent_id mismatch rejected",
+			raw:              `{"kind":"demo/item","parent_id":"p2","output":[]}`,
+			expectedKind:     "demo/item",
+			expectedParentID: "p1",
+			wantErr:          true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseDataSourceListState([]byte(tt.raw), tt.expectedKind, tt.expectedParentID)
 			if tt.wantErr && err == nil {
 				t.Fatalf("expected error for %s", tt.raw)
 			}
@@ -246,4 +300,99 @@ func TestDataSourceFastPathRead(t *testing.T) {
 			t.Fatalf("expected fallback with reason, got handled=%v fb=%q", handled, fb)
 		}
 	})
+}
+
+func TestDataSourcesListFastPathRead(t *testing.T) {
+	ctx := t.Context()
+	cacheDir := t.TempDir()
+	t.Setenv(fastPathCacheEnv, cacheDir)
+	storeDir := t.TempDir()
+
+	helper := filepath.Join(t.TempDir(), "list-cli")
+	script := `#!/usr/bin/env python3
+import json, sys
+prefix = sys.argv[1]
+items = [{"name": "acctest-1"}, {"name": "acctest-2"}, {"name": "prod-1"}]
+print(json.dumps([x for x in items if x["name"].startswith(prefix)]))
+`
+	if err := os.WriteFile(helper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	settings, err := dynamic.FromJSONImplied([]byte(`{"store":"` + storeDir + `"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentObj := types.ObjectValueMust(
+		map[string]attr.Type{
+			"path": types.StringType,
+			"args": types.ListType{ElemType: types.StringType},
+		},
+		map[string]attr.Value{
+			"path": types.StringValue("pi"),
+			"args": types.ListNull(types.StringType),
+		},
+	)
+	pcfg := &providerConfig{
+		model: providerModel{
+			Agent:        agentObj,
+			Settings:     settings,
+			Instructions: types.StringNull(),
+			FastPath:     types.BoolValue(true),
+		},
+	}
+	listDS := &aiDataSources{cfg: pcfg}
+
+	qMatch, _ := dynamic.FromJSONImplied([]byte(`{"name_prefix":"acctest"}`))
+	qMatchJSON, _ := dynamic.ToJSON(qMatch)
+	m := dataSourceListModel{
+		Kind:  types.StringValue("local/item"),
+		Query: qMatch,
+	}
+	scope := dataListFastPathScope(&m, qMatchJSON)
+	listDS.cacheFastPath(ctx, scope, &protocol.FastPath{
+		ReadCommand: []string{helper, "{{query.name_prefix}}"},
+	}, qMatchJSON)
+
+	// Verify non-empty array match.
+	fb, handled := listDS.tryFastPathRead(ctx, &m)
+	if !handled || fb != "" {
+		t.Fatalf("expected list fast-path hit, got handled=%v fb=%q", handled, fb)
+	}
+	outJSON, err := dynamic.ToJSON(m.Output)
+	if err != nil || string(outJSON) != `[{"name":"acctest-1"},{"name":"acctest-2"}]` {
+		t.Fatalf("unexpected list output: %s err=%v", outJSON, err)
+	}
+
+	// Verify empty array [] succeeds (not an error!).
+	qEmpty, _ := dynamic.FromJSONImplied([]byte(`{"name_prefix":"nomatch"}`))
+	mEmpty := dataSourceListModel{
+		Kind:  types.StringValue("local/item"),
+		Query: qEmpty,
+	}
+	fb, handled = listDS.tryFastPathRead(ctx, &mEmpty)
+	if !handled || fb != "" {
+		t.Fatalf("expected empty list fast-path hit, got handled=%v fb=%q", handled, fb)
+	}
+	emptyJSON, err := dynamic.ToJSON(mEmpty.Output)
+	if err != nil || string(emptyJSON) != `[]` {
+		t.Fatalf("expected empty array [], got %s err=%v", emptyJSON, err)
+	}
+
+	// Adding a new query key misses cache.
+	qExtra, _ := dynamic.FromJSONImplied([]byte(`{"name_prefix":"acctest","created_before":"2026-12-01"}`))
+	mExtra := dataSourceListModel{
+		Kind:  types.StringValue("local/item"),
+		Query: qExtra,
+	}
+	if fb, handled := listDS.tryFastPathRead(ctx, &mExtra); handled || fb != "" {
+		t.Fatalf("expected cache miss on added query key, got handled=%v fb=%q", handled, fb)
+	}
+
+	// fast_path = false overrides provider fast_path = true.
+	mDisabled := m
+	mDisabled.FastPath = types.BoolValue(false)
+	if fb, handled := listDS.tryFastPathRead(ctx, &mDisabled); handled || fb != "" {
+		t.Fatalf("expected fast_path=false to bypass cache, got handled=%v fb=%q", handled, fb)
+	}
 }

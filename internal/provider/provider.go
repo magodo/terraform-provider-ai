@@ -80,6 +80,7 @@ func (p *aiProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *p
 func (p *aiProvider) DataSources(_ context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		NewAIDataSource,
+		NewAIDataSources,
 	}
 }
 
