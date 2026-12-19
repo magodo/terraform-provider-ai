@@ -21,6 +21,7 @@ const (
 	MethodApplyResourceChange = "ApplyResourceChange"
 	MethodImportResourceState = "ImportResourceState"
 	MethodReadDataSource      = "ReadDataSource"
+	MethodInvokeAction        = "InvokeAction"
 )
 
 // ProviderContext carries the provider-level prompt/context that applies to
@@ -53,6 +54,10 @@ type FastPath struct {
 	// DeleteCommand is a shell-free argv template referencing at least one
 	// instance placeholder that deletes the remote object on exit 0.
 	DeleteCommand []string `json:"delete_command,omitempty"`
+
+	// InvokeCommand is a shell-free argv template used by ai_action to execute
+	// an imperative action deterministically on exit 0.
+	InvokeCommand []string `json:"invoke_command,omitempty"`
 
 	// IDPath is the dot-separated path to the stable resource ID inside the
 	// JSON object returned by CreateCommand (defaults to "id").
@@ -265,6 +270,20 @@ type ImportResourceStateRequest struct {
 // ImportResourceStateResponse mirrors tfprotov6.ImportResourceStateResponse.
 type ImportResourceStateResponse struct {
 	NewState    json.RawMessage `json:"new_state"`
+	FastPath    *FastPath       `json:"fast_path,omitempty"`
+	Diagnostics []Diagnostic    `json:"diagnostics,omitempty"`
+}
+
+// InvokeActionRequest mirrors tfprotov6.InvokeActionRequest.
+type InvokeActionRequest struct {
+	ActionType string          `json:"action_type"`
+	Config     json.RawMessage `json:"config"`
+}
+
+// InvokeActionResponse holds the result of invoking an ai_action.
+type InvokeActionResponse struct {
+	Message     string          `json:"message,omitempty"`
+	Output      json.RawMessage `json:"output,omitempty"`
 	FastPath    *FastPath       `json:"fast_path,omitempty"`
 	Diagnostics []Diagnostic    `json:"diagnostics,omitempty"`
 }

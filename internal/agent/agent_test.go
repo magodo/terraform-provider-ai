@@ -98,6 +98,22 @@ func TestBuildPromptFastPathToggle(t *testing.T) {
 	if !strings.Contains(string(importPrompt), "read_command") {
 		t.Fatalf("expected fast_path read_command instruction for ImportResourceState, got:\n%s", importPrompt)
 	}
+
+	actionPrompt, err := BuildPrompt(protocol.Envelope{
+		ProtocolVersion: protocol.ProtocolVersion,
+		Method:          protocol.MethodInvokeAction,
+		Request: protocol.InvokeActionRequest{
+			ActionType: "ai_action",
+			Config:     []byte(`{"action":"restart","target_id":"/vm/1"}`),
+		},
+		EnableFastPath: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(actionPrompt), "RPC: InvokeAction") || !strings.Contains(string(actionPrompt), "invoke_command") {
+		t.Fatalf("expected InvokeAction + invoke_command instructions, got:\n%s", actionPrompt)
+	}
 }
 
 func TestExtractJSONObject(t *testing.T) {

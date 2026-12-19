@@ -100,6 +100,31 @@ data "ai_resources" "acctest_rgs" {
 - **`data "ai_resource"`**: `kind` (required), `id` (optional, computed), `parent_id` (optional), `query` (optional dynamic), `output` (computed dynamic JSON **object**), `prompt` (optional string), `fast_path` (optional bool).
 - **`data "ai_resources"`**: `kind` (required), `parent_id` (optional), `query` (optional dynamic), `output` (computed dynamic JSON **array**, `[]` when empty), `prompt` (optional string), `fast_path` (optional bool).
 
+### Action (`action "ai_action"`)
+
+Execute imperative remote operations (Terraform 1.14+) either standalone (`terraform apply -invoke=action.ai_action.restart_vm`) or via a resource `lifecycle { action_trigger { ... } }`:
+
+```hcl
+action "ai_action" "restart_vm" {
+  config {
+    target_id = ai_resource.vm.id
+    kind      = "Microsoft.Compute/virtualMachines"
+    action    = "restart"
+    parameters = {
+      force = false
+    }
+    prompt = "Wait until the VM finishes restarting."
+  }
+}
+```
+
+- **`action` (required string)**: name or description of the imperative action to run.
+- **`target_id` (optional string)**: identifier of the target resource or scope to act upon.
+- **`kind` (optional string)**: platform-qualified object or service type.
+- **`parameters` (optional dynamic)**: arbitrary input parameters/payload for the action.
+- **`prompt` (optional string)**: per-action prompt passed to the agent in addition to provider `prompt`.
+- **`fast_path` (optional bool)**: overrides the provider’s `fast_path` setting for this action (caches shell-free `invoke_command`).
+
 ## Protocol v6 Agent Contract
 
 Each resource and data source lifecycle hook invokes the agent CLI directly with a JSON envelope following **Terraform Plugin Protocol v6** (`tfprotov6`) RPCs:
@@ -111,6 +136,7 @@ Each resource and data source lifecycle hook invokes the agent CLI directly with
 | `ApplyResourceChange` | `type_name`, `prior_state`, `planned_state`, `config` | `{"new_state": {"id", "kind", "output"} \| null, "diagnostics": [...]}` |
 | `ImportResourceState` | `type_name`, `id` or `identity` | `{"new_state": {"id", "kind", "parent_id"?, "output"}, "diagnostics": [...]}` |
 | `ReadDataSource` | `type_name`, `config` | `{"state": {"id"*, "kind", "output"}, "diagnostics": [...]}` (*`id` required for `ai_resource`, omitted for `ai_resources`) |
+| `InvokeAction` | `action_type`, `config` | `{"message", "output"?, "diagnostics": [...]}` |
 
 - Structural checks run locally in `ValidateConfig`; semantic validation and replacement planning run in `PlanResourceChange`.
 

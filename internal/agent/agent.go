@@ -121,6 +121,14 @@ Read existing remote state described by request.config using local tools. Do NOT
   Response JSON schema: {"state": {"id": "<stable remote id>", "kind": "<same kind>", "output": {...}}, "diagnostics": []}
 - When request.type_name is "ai_resources" (plural collection): list/query 0 or more matching objects. Return a JSON array in state.output (return [] when 0 objects match — do NOT return an error for 0 matches). Return an ERROR diagnostic only on actual failures (authentication, network, CLI failure, invalid query).
   Response JSON schema: {"state": {"kind": "<same kind>", "output": [...]}, "diagnostics": []}`,
+
+	protocol.MethodInvokeAction: `RPC: InvokeAction
+Execute the imperative action described by request.config (action, optional target_id, optional kind, optional parameters, and optional prompt) using local tools.
+Wait for any asynchronous action operation to complete if requested or standard for the platform, and return a concise human-readable summary in message (plus optional state-safe output JSON).
+Never return sensitive API credentials in message, output, or diagnostics.
+If the action fails, return an ERROR diagnostic explaining why.
+Response JSON schema:
+{"message": "<concise result summary>", "output": {...}, "diagnostics": []}`,
 }
 
 var fastPathMethodInstructions = map[string]string{
@@ -145,6 +153,10 @@ Supported placeholders (no bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, 
 	protocol.MethodReadDataSource: `Whenever a single direct shell-free command produces the exact JSON for state.output on exit 0 (object for "ai_resource", array for "ai_resources") and honors every configured query key, also include a top-level "fast_path" object:
 {"read_command": ["<exe>", "..."], "id_path": "id", "notes": "..."} (id_path applies only to singular "ai_resource").
 Supported placeholders (no bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, {{kind}}, {{query.<key>}}, {{settings.<key>}}.`,
+
+	protocol.MethodInvokeAction: `Whenever a single direct shell-free command executes this action cleanly on exit 0 and honors target_id (if configured) and every configured parameter key, also include a top-level "fast_path" object:
+{"invoke_command": ["<exe>", "..."], "notes": "..."}
+Supported placeholders (no bash/sh, no pipes/redirects): {{action}}, {{target_id}}, {{kind}}, {{parameters.<key>}}, {{parameters_json}}, {{settings.<key>}}.`,
 }
 
 var flexiblePropertiesInstructions = map[string]string{

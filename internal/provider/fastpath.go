@@ -76,9 +76,13 @@ type fastPathScope struct {
 	Prompt       string
 	IsDataSource bool
 	IsList       bool
+	IsAction     bool
+	Action       string
 	HasID        bool
 	HasParentID  bool
+	HasTargetID  bool
 	QueryShape   string
+	ParamShape   string
 }
 
 func resourceFastPathScope(kind, prompt string) fastPathScope {
@@ -209,6 +213,29 @@ func sanitizePathSegment(s string) string {
 }
 
 func (s fastPathScope) fileBaseName() string {
+	if s.IsAction {
+		canonical := fmt.Sprintf("type=action|action=%s|target=%t|p=%s", s.Action, s.HasTargetID, s.ParamShape)
+		sum := sha256.Sum256([]byte(canonical))
+		hashSuffix := hex.EncodeToString(sum[:6]) // 12 hex chars
+
+		parts := []string{"action", sanitizePathSegment(s.Action)}
+		if s.HasTargetID {
+			parts = append(parts, "target")
+		}
+		if s.ParamShape != "" {
+			pKeys := queryShapeTopKeys(s.ParamShape)
+			if len(pKeys) > 0 {
+				parts = append(parts, "p-"+strings.Join(pKeys, "-"))
+			} else {
+				parts = append(parts, "p")
+			}
+		}
+		label := sanitizePathSegment(strings.Join(parts, "_"))
+		if len(label) > 48 {
+			label = strings.TrimRight(label[:48], "-_.")
+		}
+		return label + "-" + hashSuffix
+	}
 	if !s.IsDataSource {
 		return "resource"
 	}
@@ -278,6 +305,9 @@ func fastPathFileLocation(pctx protocol.ProviderContext, scope fastPathScope) (d
 		return "", "", "", false
 	}
 	kindDir := sanitizePathSegment(scope.Kind)
+	if scope.IsAction && strings.TrimSpace(scope.Kind) == "" {
+		kindDir = "_actions"
+	}
 	fileBase = scope.fileBaseName()
 	dir = filepath.Join(root, pctxDir, kindDir)
 	fullPath = filepath.Join(dir, fileBase+".json")
@@ -291,6 +321,7 @@ const (
 	cmdKindDataRead
 	cmdKindCreate
 	cmdKindUpdate
+	cmdKindActionInvoke
 )
 
 // validateCommandTemplate ensures a cached command template is a direct,
@@ -301,7 +332,7 @@ func validateCommandTemplate(cmd []string) error {
 
 func validateCommandTemplateFor(cmd []string, ck commandKind) error {
 	minLen := 2
-	if ck == cmdKindDataRead {
+	if ck == cmdKindDataRead || ck == cmdKindActionInvoke {
 		minLen = 1
 	}
 	if len(cmd) < minLen {
@@ -327,6 +358,15 @@ func validateCommandTemplateFor(cmd []string, ck commandKind) error {
 		}
 		for _, m := range placeholderPattern.FindAllStringSubmatch(arg, -1) {
 			name := m[1]
+			if ck == cmdKindActionInvoke {
+				switch {
+				case name == "action", name == "target_id", name == "kind", name == "parameters_json",
+					strings.HasPrefix(name, "parameters."), strings.HasPrefix(name, "settings."):
+				default:
+					return fmt.Errorf("unsupported action command placeholder %q", m[0])
+				}
+				continue
+			}
 			switch {
 			case name == "id", strings.HasPrefix(name, "output."), strings.HasPrefix(name, "query."):
 				hasInstanceRef = true
@@ -351,8 +391,8 @@ func validateCommandTemplateFor(cmd []string, ck commandKind) error {
 		if !hasInstanceRef {
 			return errors.New("command arguments must reference {{id}}, {{properties.<key>}}, or {{output.<key>}}")
 		}
-	case cmdKindDataRead:
-		// Singleton data sources may have no instance placeholder.
+	case cmdKindDataRead, cmdKindActionInvoke:
+		// Singleton data sources and actions may have no instance placeholder.
 	case cmdKindCreate:
 		if !hasPayloadRef {
 			return errors.New("create_command must reference {{properties_json}}, {{body_json}}, or {{properties.<key>}}")
@@ -378,29 +418,48 @@ func validatePropertyPath(p protocol.AttributePath) bool {
 }
 
 func sanitizeFastPathFor(fp *protocol.FastPath, isDataSource bool) (*protocol.FastPath, bool) {
+	return sanitizeFastPathForScope(fp, fastPathScope{IsDataSource: isDataSource})
+}
+
+func sanitizeFastPathForScope(fp *protocol.FastPath, scope fastPathScope) (*protocol.FastPath, bool) {
 	if fp == nil {
 		return nil, false
 	}
 	out := &protocol.FastPath{}
 	hasAny := false
 
+	if scope.IsAction {
+		if len(fp.InvokeCommand) > 0 && validateCommandTemplateFor(fp.InvokeCommand, cmdKindActionInvoke) == nil {
+			out.InvokeCommand = slices.Clone(fp.InvokeCommand)
+			hasAny = true
+		}
+		if notes := strings.TrimSpace(fp.Notes); notes != "" {
+			if len(notes) > fastPathMaxNotesBytes {
+				notes = notes[:fastPathMaxNotesBytes]
+			}
+			out.Notes = notes
+			hasAny = true
+		}
+		return out, hasAny
+	}
+
 	readKind := cmdKindReadOrDelete
-	if isDataSource {
+	if scope.IsDataSource {
 		readKind = cmdKindDataRead
 	}
 	if len(fp.ReadCommand) > 0 && validateCommandTemplateFor(fp.ReadCommand, readKind) == nil {
 		out.ReadCommand = slices.Clone(fp.ReadCommand)
 		hasAny = true
 	}
-	if !isDataSource && len(fp.CreateCommand) > 0 && validateCommandTemplateFor(fp.CreateCommand, cmdKindCreate) == nil {
+	if !scope.IsDataSource && len(fp.CreateCommand) > 0 && validateCommandTemplateFor(fp.CreateCommand, cmdKindCreate) == nil {
 		out.CreateCommand = slices.Clone(fp.CreateCommand)
 		hasAny = true
 	}
-	if !isDataSource && len(fp.UpdateCommand) > 0 && validateCommandTemplateFor(fp.UpdateCommand, cmdKindUpdate) == nil {
+	if !scope.IsDataSource && len(fp.UpdateCommand) > 0 && validateCommandTemplateFor(fp.UpdateCommand, cmdKindUpdate) == nil {
 		out.UpdateCommand = slices.Clone(fp.UpdateCommand)
 		hasAny = true
 	}
-	if !isDataSource && len(fp.DeleteCommand) > 0 && validateCommandTemplateFor(fp.DeleteCommand, cmdKindReadOrDelete) == nil {
+	if !scope.IsDataSource && len(fp.DeleteCommand) > 0 && validateCommandTemplateFor(fp.DeleteCommand, cmdKindReadOrDelete) == nil {
 		out.DeleteCommand = slices.Clone(fp.DeleteCommand)
 		hasAny = true
 	}
@@ -450,6 +509,7 @@ func mergeFastPathData(base, incoming *protocol.FastPath) *protocol.FastPath {
 		merged.CreateCommand = slices.Clone(base.CreateCommand)
 		merged.UpdateCommand = slices.Clone(base.UpdateCommand)
 		merged.DeleteCommand = slices.Clone(base.DeleteCommand)
+		merged.InvokeCommand = slices.Clone(base.InvokeCommand)
 		merged.IDPath = base.IDPath
 		for _, p := range base.ImmutablePaths {
 			merged.ImmutablePaths = appendUniquePath(merged.ImmutablePaths, p)
@@ -473,6 +533,9 @@ func mergeFastPathData(base, incoming *protocol.FastPath) *protocol.FastPath {
 	}
 	if len(incoming.DeleteCommand) > 0 {
 		merged.DeleteCommand = slices.Clone(incoming.DeleteCommand)
+	}
+	if len(incoming.InvokeCommand) > 0 {
+		merged.InvokeCommand = slices.Clone(incoming.InvokeCommand)
 	}
 	if incoming.IDPath != "" {
 		merged.IDPath = incoming.IDPath
@@ -509,7 +572,7 @@ func loadFastPathEntry(pctx protocol.ProviderContext, scope fastPathScope) (*pro
 	if strings.TrimSpace(entry.Prompt) != strings.TrimSpace(scope.Prompt) {
 		return nil, false
 	}
-	return sanitizeFastPathFor(&entry.FastPath, scope.IsDataSource)
+	return sanitizeFastPathForScope(&entry.FastPath, scope)
 }
 
 // saveFastPathEntry merges valid fields from fp (and optional validated
@@ -518,7 +581,7 @@ func loadFastPathEntry(pctx protocol.ProviderContext, scope fastPathScope) (*pro
 // stored prompt differs from scope.Prompt, the prior entry is invalidated and
 // replaced in-place.
 func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, scope fastPathScope, fp *protocol.FastPath, validatedPropsJSON json.RawMessage) {
-	sanitized, hasIncoming := sanitizeFastPathFor(fp, scope.IsDataSource)
+	sanitized, hasIncoming := sanitizeFastPathForScope(fp, scope)
 	if !hasIncoming {
 		return
 	}
@@ -611,9 +674,12 @@ func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, scope
 type fastPathVars struct {
 	ID              string
 	ParentID        string
+	TargetID        string
+	Action          string
 	Kind            string
 	Properties      json.RawMessage
 	PriorProperties json.RawMessage
+	Parameters      json.RawMessage
 	Query           json.RawMessage
 	Output          json.RawMessage
 	Settings        json.RawMessage
@@ -677,11 +743,33 @@ func lookupPlaceholder(name string, vars fastPathVars, referencedTopKeys map[str
 			return "", errors.New("placeholder {{parent_id}} is empty")
 		}
 		return vars.ParentID, nil
+	case name == "target_id":
+		if vars.TargetID == "" {
+			return "", errors.New("placeholder {{target_id}} is empty")
+		}
+		return vars.TargetID, nil
+	case name == "action":
+		if vars.Action == "" {
+			return "", errors.New("placeholder {{action}} is empty")
+		}
+		return vars.Action, nil
 	case name == "kind":
 		if vars.Kind == "" {
 			return "", errors.New("placeholder {{kind}} is empty")
 		}
 		return vars.Kind, nil
+	case name == "parameters_json":
+		trimmed := bytes.TrimSpace(vars.Parameters)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			return "", errors.New("placeholder {{parameters_json}} is empty")
+		}
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, trimmed); err != nil {
+			return "", fmt.Errorf("placeholder {{parameters_json}} is not valid JSON: %w", err)
+		}
+		return buf.String(), nil
+	case strings.HasPrefix(name, "parameters."):
+		return lookupJSONScalar(vars.Parameters, strings.TrimPrefix(name, "parameters."))
 	case name == "properties_json":
 		return compactJSONObject(vars.Properties, "{{properties_json}}")
 	case name == "body_json":
@@ -1125,6 +1213,60 @@ func queryLeavesReferenced(template []string, queryJSON json.RawMessage) bool {
 	}
 	var leaves []protocol.AttributePath
 	walkJSONLeafPaths([]string{"query"}, root, &leaves)
+	if len(leaves) == 0 {
+		return true
+	}
+	for _, leaf := range leaves {
+		placeholder := "{{" + strings.Join(leaf, ".") + "}}"
+		found := false
+		for _, arg := range template[1:] {
+			if strings.Contains(arg, placeholder) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// runFastPathAction executes a cached invoke_command template and returns any
+// trimmed stdout output on exit 0.
+func runFastPathAction(ctx context.Context, template []string, vars fastPathVars) (string, error) {
+	raw, err := runFastPathCommandFor(ctx, template, cmdKindActionInvoke, vars, fastPathWriteTimeout)
+	if err != nil {
+		return "", fmt.Errorf("invoke_command failed: %w", err)
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
+
+// actionInputsReferenced reports whether a cached invoke_command honors
+// target_id (when configured) and every leaf key of parameters (either via
+// {{parameters_json}} or explicit {{parameters.<path>}} placeholders).
+func actionInputsReferenced(template []string, hasTargetID bool, paramsJSON json.RawMessage) bool {
+	if hasTargetID && !templateUsesPlaceholder(template, "target_id") {
+		return false
+	}
+	trimmed := bytes.TrimSpace(paramsJSON)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	if templateUsesPlaceholder(template, "parameters_json") {
+		return true
+	}
+	if !protocol.IsJSONObject(trimmed) {
+		return false
+	}
+	var root any
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&root); err != nil {
+		return false
+	}
+	var leaves []protocol.AttributePath
+	walkJSONLeafPaths([]string{"parameters"}, root, &leaves)
 	if len(leaves) == 0 {
 		return true
 	}

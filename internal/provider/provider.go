@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -23,6 +24,7 @@ import (
 var (
 	_ provider.Provider                   = (*aiProvider)(nil)
 	_ provider.ProviderWithValidateConfig = (*aiProvider)(nil)
+	_ provider.ProviderWithActions        = (*aiProvider)(nil)
 )
 
 type aiProvider struct {
@@ -94,6 +96,12 @@ func (p *aiProvider) Resources(_ context.Context) []func() resource.Resource {
 	}
 }
 
+func (p *aiProvider) Actions(_ context.Context) []func() action.Action {
+	return []func() action.Action{
+		NewAIAction,
+	}
+}
+
 type providerModel struct {
 	Agent              types.Object  `tfsdk:"agent"`
 	Settings           types.Dynamic `tfsdk:"settings"`
@@ -152,6 +160,7 @@ func (p *aiProvider) Configure(ctx context.Context, req provider.ConfigureReques
 	cfg := &providerConfig{model: m}
 	resp.ResourceData = cfg
 	resp.DataSourceData = cfg
+	resp.ActionData = cfg
 }
 
 type providerConfig struct {
