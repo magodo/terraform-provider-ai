@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	dstimeouts "github.com/hashicorp/terraform-plugin-framework-timeouts/datasource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -39,12 +40,13 @@ type aiDataSources struct {
 }
 
 type dataSourceListModel struct {
-	ParentID types.String  `tfsdk:"parent_id"`
-	Kind     types.String  `tfsdk:"kind"`
-	Query    types.Dynamic `tfsdk:"query"`
-	Output   types.Dynamic `tfsdk:"output"`
-	Prompt   types.String  `tfsdk:"prompt"`
-	FastPath types.Bool    `tfsdk:"fast_path"`
+	ParentID types.String     `tfsdk:"parent_id"`
+	Kind     types.String     `tfsdk:"kind"`
+	Query    types.Dynamic    `tfsdk:"query"`
+	Output   types.Dynamic    `tfsdk:"output"`
+	Prompt   types.String     `tfsdk:"prompt"`
+	FastPath types.Bool       `tfsdk:"fast_path"`
+	Timeouts dstimeouts.Value `tfsdk:"timeouts"`
 }
 
 func aiDataSourcesSchema() schema.Schema {
@@ -76,6 +78,9 @@ func aiDataSourcesSchema() schema.Schema {
 				Optional:    true,
 				Description: "Enable or disable deterministic fast-path caching for this data source (overrides provider fast_path; defaults to false).",
 			},
+		},
+		Blocks: map[string]schema.Block{
+			"timeouts": dataSourceTimeoutsBlock(),
 		},
 	}
 }
@@ -127,6 +132,12 @@ func (d *aiDataSources) Read(ctx context.Context, req datasource.ReadRequest, re
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
+	ctx, cancel, ok := withOperationTimeout(ctx, cfg.Timeouts.Read, defaultDataSourceReadTimeout, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+	defer cancel()
 
 	if strings.TrimSpace(cfg.Kind.ValueString()) == "" {
 		resp.Diagnostics.AddError("Invalid kind", "kind must be a non-empty object type.")

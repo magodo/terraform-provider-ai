@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	dstimeouts "github.com/hashicorp/terraform-plugin-framework-timeouts/datasource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -39,13 +40,14 @@ type aiDataSource struct {
 }
 
 type dataSourceModel struct {
-	ID       types.String  `tfsdk:"id"`
-	ParentID types.String  `tfsdk:"parent_id"`
-	Kind     types.String  `tfsdk:"kind"`
-	Query    types.Dynamic `tfsdk:"query"`
-	Output   types.Dynamic `tfsdk:"output"`
-	Prompt   types.String  `tfsdk:"prompt"`
-	FastPath types.Bool    `tfsdk:"fast_path"`
+	ID       types.String     `tfsdk:"id"`
+	ParentID types.String     `tfsdk:"parent_id"`
+	Kind     types.String     `tfsdk:"kind"`
+	Query    types.Dynamic    `tfsdk:"query"`
+	Output   types.Dynamic    `tfsdk:"output"`
+	Prompt   types.String     `tfsdk:"prompt"`
+	FastPath types.Bool       `tfsdk:"fast_path"`
+	Timeouts dstimeouts.Value `tfsdk:"timeouts"`
 }
 
 func aiDataSourceSchema() schema.Schema {
@@ -83,7 +85,22 @@ func aiDataSourceSchema() schema.Schema {
 				Description: "Enable or disable deterministic fast-path caching for this data source (overrides provider fast_path; defaults to false).",
 			},
 		},
+		Blocks: map[string]schema.Block{
+			"timeouts": dataSourceTimeoutsBlock(),
+		},
 	}
+}
+
+// defaultDataSourceReadTimeout bounds a data source read (agent call and any
+// fast-path command) unless overridden by its `timeouts { read }` block.
+const defaultDataSourceReadTimeout = 5 * time.Minute
+
+func dataSourceTimeoutsBlock() schema.Block {
+	blk, _ := dstimeouts.BlockWithOpts(context.Background(), dstimeouts.Opts{
+		ReadDescription: "Maximum duration (e.g. `\"30s\"`, `\"10m\"`) for reading, covering every agent call and fast-path command. Defaults to `5m`.",
+	}).(schema.SingleNestedBlock)
+	blk.MarkdownDescription = "Read timeout for agent calls. When it expires the agent process (and any child tools) is terminated."
+	return blk
 }
 
 func (d *aiDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -143,6 +160,12 @@ func (d *aiDataSource) Read(ctx context.Context, req datasource.ReadRequest, res
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
+	ctx, cancel, ok := withOperationTimeout(ctx, cfg.Timeouts.Read, defaultDataSourceReadTimeout, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+	defer cancel()
 
 	if strings.TrimSpace(cfg.Kind.ValueString()) == "" {
 		resp.Diagnostics.AddError("Invalid kind", "kind must be a non-empty object or query type.")

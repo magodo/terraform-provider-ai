@@ -55,3 +55,13 @@ action "ai_action" "verify" {
 - `parameters` (Dynamic) Optional input parameters or payload for the action.
 - `prompt` (String) Optional per-action prompt passed to the agent in addition to provider prompt.
 - `target_id` (String) Optional identifier of the target resource or scope to act upon.
+- `timeouts` (Block) Invoke timeout for agent calls. When it expires the agent process (and any child tools) is terminated. See [below for nested schema](#nested--timeouts).
+
+<a id="nested--timeouts"></a>
+### Nested Schema for `timeouts`
+
+Optional:
+
+- `invoke` (String) Maximum duration (e.g. `"30s"`, `"20m"`) for invoking the action, covering every agent call and fast-path command. Defaults to `5m`.
+
+	-> Must be a string containing a sequence of decimal numbers, each with optional fraction and a unit suffix, such as "300ms", "-1.5h" or "2h45m". Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".

@@ -1082,3 +1082,146 @@ resource "ai_resource" "svc" {
 		},
 	})
 }
+
+// TestAccDataSourceTimeout: a data source read exceeding `timeouts { read }`
+// terminates the agent with a clear error.
+func TestAccDataSourceTimeout(t *testing.T) {
+	h := newAccHarness(t)
+	id := h.backend.SeedItem("/scopes/prod", "app", "slow-db", map[string]any{"role": "database"})
+	var start time.Time
+
+	resource.ParallelTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: accProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() {
+					h.backend.DelayNextRequest("GET", id, time.Minute)
+					start = time.Now()
+				},
+				Config: h.providerBlock(false, false) + fmt.Sprintf(`
+data "ai_resource" "slow" {
+  kind = "app"
+  id   = %q
+  timeouts {
+    read = "2s"
+  }
+}
+`, id),
+				ExpectError: regexp.MustCompile(`timed out during\s+ReadDataSource`),
+			},
+			{
+				PreConfig: func() {
+					if elapsed := time.Since(start); elapsed > 30*time.Second {
+						t.Fatalf("timed-out data source read took %s; expected termination near the 2s deadline", elapsed)
+					}
+				},
+				Config: h.providerBlock(false, false) + fmt.Sprintf(`
+data "ai_resource" "slow" {
+  kind = "app"
+  id   = %q
+  timeouts {
+    read = "1m"
+  }
+}
+`, id),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("data.ai_resource.slow", tfjsonpath.New("output").AtMapKey("role"), knownvalue.StringExact("database")),
+				},
+			},
+		},
+	})
+}
+
+// TestAccActionTimeout: an action exceeding `timeouts { invoke }` terminates
+// the agent with a clear error.
+func TestAccActionTimeout(t *testing.T) {
+	h := newAccHarness(t)
+
+	resource.ParallelTest(t, resource.TestCase{
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_14_0),
+		},
+		ProtoV6ProviderFactories: accProtoV6ProviderFactories(),
+		CheckDestroy:             accCheckAllDestroyed(h.backend),
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() {
+					h.backend.DelayNextRequest("POST", "/scopes/prod/app/slow/actions/notify", time.Minute)
+				},
+				Config: h.providerBlock(false, false) + `
+resource "ai_resource" "app" {
+  parent_id = "/scopes/prod"
+  kind      = "app"
+  properties = { name = "slow" }
+  lifecycle {
+    action_trigger {
+      events  = [after_create]
+      actions = [action.ai_action.notify]
+    }
+  }
+}
+
+action "ai_action" "notify" {
+  config {
+    target_id = ai_resource.app.id
+    kind      = "app"
+    action    = "notify"
+    timeouts {
+      invoke = "2s"
+    }
+  }
+}
+`,
+				ExpectError: regexp.MustCompile(`timed out during\s+InvokeAction`),
+			},
+		},
+	})
+}
+
+// TestAccFastPathHonorsOperationTimeout: a cached fast-path command is bounded
+// by the operation timeout (here `timeouts { read = "2s" }`) rather than a
+// fixed internal cap.
+func TestAccFastPathHonorsOperationTimeout(t *testing.T) {
+	h := newAccHarness(t)
+	var start time.Time
+
+	cfg := h.providerBlock(true, false) + `
+resource "ai_resource" "svc" {
+  parent_id = "/scopes/prod"
+  kind      = "svc"
+  properties = { name = "fp" }
+  timeouts {
+    read = "2s"
+  }
+}
+`
+
+	resource.ParallelTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: accProtoV6ProviderFactories(),
+		CheckDestroy:             accCheckAllDestroyed(h.backend),
+		Steps: []resource.TestStep{
+			// 1. Create learns the read_command fast path.
+			{Config: cfg},
+			// 2. The cached read_command stalls: it must stop at the 2s read
+			//    timeout (well before the mock HTTP client's own 10s timeout).
+			{
+				PreConfig: func() {
+					h.resetAgentLog()
+					h.backend.DelayNextRequest("GET", "/scopes/prod/svc/fp", time.Minute)
+					start = time.Now()
+				},
+				Config:      cfg,
+				ExpectError: regexp.MustCompile(`timed out`),
+			},
+			// 3. Verify timing; the resource is healthy again afterwards.
+			{
+				PreConfig: func() {
+					if elapsed := time.Since(start); elapsed > 8*time.Second {
+						t.Fatalf("fast-path read took %s; expected it bounded by the 2s read timeout", elapsed)
+					}
+				},
+				Config: cfg,
+			},
+		},
+	})
+}

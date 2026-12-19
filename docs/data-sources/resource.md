@@ -46,7 +46,17 @@ data "ai_resource" "existing_vnet" {
 - `parent_id` (String) Optional identifier of the parent scope or container for the lookup.
 - `prompt` (String) Optional per-data-source prompt passed to the agent in addition to provider prompt.
 - `query` (Dynamic) Optional lookup parameters or filters identifying the remote object.
+- `timeouts` (Block) Read timeout for agent calls. When it expires the agent process (and any child tools) is terminated. See [below for nested schema](#nested--timeouts).
 
 ### Read-Only
 
 - `output` (Dynamic) Full state-safe remote API representation observed by the agent.
+
+<a id="nested--timeouts"></a>
+### Nested Schema for `timeouts`
+
+Optional:
+
+- `read` (String) Maximum duration (e.g. `"30s"`, `"10m"`) for reading, covering every agent call and fast-path command. Defaults to `5m`.
+
+	-> Must be a string containing a sequence of decimal numbers, each with optional fraction and a unit suffix, such as "300ms", "-1.5h" or "2h45m". Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".

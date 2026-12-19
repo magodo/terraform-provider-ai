@@ -35,7 +35,17 @@ data "ai_resources" "demo_rgs" {
 - `parent_id` (String) Optional identifier of the parent scope or container for the query.
 - `prompt` (String) Optional per-data-source prompt passed to the agent in addition to provider prompt.
 - `query` (Dynamic) Optional filter parameters for the collection query.
+- `timeouts` (Block) Read timeout for agent calls. When it expires the agent process (and any child tools) is terminated. See [below for nested schema](#nested--timeouts).
 
 ### Read-Only
 
 - `output` (Dynamic) JSON array of matching state-safe remote objects observed by the agent (empty list when no objects match).
+
+<a id="nested--timeouts"></a>
+### Nested Schema for `timeouts`
+
+Optional:
+
+- `read` (String) Maximum duration (e.g. `"30s"`, `"10m"`) for reading, covering every agent call and fast-path command. Defaults to `5m`.
+
+	-> Must be a string containing a sequence of decimal numbers, each with optional fraction and a unit suffix, such as "300ms", "-1.5h" or "2h45m". Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".

@@ -240,6 +240,11 @@ func Invoke(ctx context.Context, cfg Config, env protocol.Envelope, out any) err
 	}
 	defer cancel()
 
+	// A fast-path attempt may already have consumed the operation timeout.
+	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("operation timed out during %s before agent %q could start (increase `timeouts` if the operation legitimately needs longer): %w", env.Method, bin, runCtx.Err())
+	}
+
 	cmd := exec.CommandContext(runCtx, bin, args...)
 	cmd.WaitDelay = 2 * time.Second
 	configureProcessGroup(cmd)
@@ -278,7 +283,7 @@ func Invoke(ctx context.Context, cfg Config, env protocol.Envelope, out any) err
 	}
 	if waitErr != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("agent %q timed out during %s after %s and was terminated (increase the resource `timeouts` if the operation legitimately needs longer): %w", bin, env.Method, time.Since(start).Round(time.Second), runCtx.Err())
+			return fmt.Errorf("agent %q timed out during %s after %s and was terminated (increase `timeouts` if the operation legitimately needs longer): %w", bin, env.Method, time.Since(start).Round(time.Second), runCtx.Err())
 		}
 		if runCtx.Err() != nil {
 			return runCtx.Err()

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	actimeouts "github.com/hashicorp/terraform-plugin-framework-timeouts/action/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework/action"
 	actionschema "github.com/hashicorp/terraform-plugin-framework/action/schema"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -40,12 +41,13 @@ type aiAction struct {
 }
 
 type actionModel struct {
-	Action     types.String  `tfsdk:"action"`
-	TargetID   types.String  `tfsdk:"target_id"`
-	Kind       types.String  `tfsdk:"kind"`
-	Parameters types.Dynamic `tfsdk:"parameters"`
-	Prompt     types.String  `tfsdk:"prompt"`
-	FastPath   types.Bool    `tfsdk:"fast_path"`
+	Action     types.String     `tfsdk:"action"`
+	TargetID   types.String     `tfsdk:"target_id"`
+	Kind       types.String     `tfsdk:"kind"`
+	Parameters types.Dynamic    `tfsdk:"parameters"`
+	Prompt     types.String     `tfsdk:"prompt"`
+	FastPath   types.Bool       `tfsdk:"fast_path"`
+	Timeouts   actimeouts.Value `tfsdk:"timeouts"`
 }
 
 func aiActionSchema() actionschema.Schema {
@@ -78,7 +80,22 @@ func aiActionSchema() actionschema.Schema {
 				MarkdownDescription: "Enable or disable deterministic fast-path caching (`invoke_command`) for this action (overrides provider `fast_path`; defaults to `false`).",
 			},
 		},
+		Blocks: map[string]actionschema.Block{
+			"timeouts": actionTimeoutsBlock(),
+		},
 	}
+}
+
+// defaultActionInvokeTimeout bounds an action invocation (agent call and any
+// fast-path command) unless overridden by its `timeouts { invoke }` block.
+const defaultActionInvokeTimeout = 5 * time.Minute
+
+func actionTimeoutsBlock() actionschema.Block {
+	blk, _ := actimeouts.BlockWithOpts(context.Background(), actimeouts.Opts{
+		InvokeDescription: "Maximum duration (e.g. `\"30s\"`, `\"20m\"`) for invoking the action, covering every agent call and fast-path command. Defaults to `5m`.",
+	}).(actionschema.SingleNestedBlock)
+	blk.MarkdownDescription = "Invoke timeout for agent calls. When it expires the agent process (and any child tools) is terminated."
+	return blk
 }
 
 func (a *aiAction) Metadata(_ context.Context, req action.MetadataRequest, resp *action.MetadataResponse) {
@@ -162,6 +179,12 @@ func (a *aiAction) Invoke(ctx context.Context, req action.InvokeRequest, resp *a
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
+	ctx, cancel, ok := withOperationTimeout(ctx, cfg.Timeouts.Invoke, defaultActionInvokeTimeout, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+	defer cancel()
 
 	actionName := strings.TrimSpace(cfg.Action.ValueString())
 	if actionName == "" {

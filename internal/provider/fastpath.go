@@ -26,9 +26,6 @@ import (
 
 const (
 	fastPathCacheEnv      = "TF_AI_CACHE_DIR"
-	fastPathReadTimeout   = 30 * time.Second
-	fastPathWriteTimeout  = 120 * time.Second
-	fastPathDeleteTimeout = 120 * time.Second
 	fastPathMaxStdout     = 4 << 20 // 4 MiB
 	fastPathMaxStderr     = 64 << 10
 	fastPathMaxNotesBytes = 8 << 10
@@ -944,16 +941,15 @@ func lookupJSONValue(raw json.RawMessage, segments []string) (any, bool) {
 	return cur, true
 }
 
-func runFastPathCommandFor(ctx context.Context, template []string, ck commandKind, vars fastPathVars, timeout time.Duration) ([]byte, error) {
+// runFastPathCommandFor runs a cached command bounded only by ctx, i.e. by the
+// enclosing resource/data source/action operation timeout.
+func runFastPathCommandFor(ctx context.Context, template []string, ck commandKind, vars fastPathVars) ([]byte, error) {
 	args, err := resolveFastPathArgsFor(template, ck, vars)
 	if err != nil {
 		return nil, err
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(runCtx, template[0], args...)
+	cmd := exec.CommandContext(ctx, template[0], args...)
 	cmd.Env = filterTFEnv(os.Environ())
 
 	var stdout, stderr limitedBuf
@@ -964,6 +960,9 @@ func runFastPathCommandFor(ctx context.Context, template []string, ck commandKin
 	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("fast-path command %q stopped: operation timeout reached: %w", template[0], ctxErr)
+		}
 		errText := strings.TrimSpace(stderr.buf.String())
 		if errText != "" {
 			return nil, fmt.Errorf("%w: %s", err, errText)
@@ -977,7 +976,7 @@ func runFastPathCommandFor(ctx context.Context, template []string, ck commandKin
 // JSON object printed to stdout on exit 0. Any error signals the caller to
 // fall back to the agent.
 func runFastPathRead(ctx context.Context, template []string, vars fastPathVars) (json.RawMessage, error) {
-	raw, err := runFastPathCommandFor(ctx, template, cmdKindReadOrDelete, vars, fastPathReadTimeout)
+	raw, err := runFastPathCommandFor(ctx, template, cmdKindReadOrDelete, vars)
 	if err != nil {
 		return nil, err
 	}
@@ -991,7 +990,7 @@ func runFastPathRead(ctx context.Context, template []string, vars fastPathVars) 
 // returns the raw JSON object (when expectArray is false) or JSON array (when
 // expectArray is true) printed to stdout on exit 0.
 func runFastPathDataRead(ctx context.Context, template []string, vars fastPathVars, expectArray bool) (json.RawMessage, error) {
-	raw, err := runFastPathCommandFor(ctx, template, cmdKindDataRead, vars, fastPathReadTimeout)
+	raw, err := runFastPathCommandFor(ctx, template, cmdKindDataRead, vars)
 	if err != nil {
 		return nil, err
 	}
@@ -1018,7 +1017,7 @@ func runFastPathCreate(ctx context.Context, entry *protocol.FastPath, vars fastP
 		}
 	}
 
-	raw, err := runFastPathCommandFor(ctx, entry.CreateCommand, cmdKindCreate, vars, fastPathWriteTimeout)
+	raw, err := runFastPathCommandFor(ctx, entry.CreateCommand, cmdKindCreate, vars)
 	if err != nil {
 		return "", nil, fmt.Errorf("create_command failed: %w", err)
 	}
@@ -1047,7 +1046,7 @@ func runFastPathUpdate(ctx context.Context, entry *protocol.FastPath, vars fastP
 		}
 	}
 
-	raw, err := runFastPathCommandFor(ctx, entry.UpdateCommand, cmdKindUpdate, vars, fastPathWriteTimeout)
+	raw, err := runFastPathCommandFor(ctx, entry.UpdateCommand, cmdKindUpdate, vars)
 	if err != nil {
 		return nil, fmt.Errorf("update_command failed: %w", err)
 	}
@@ -1064,7 +1063,7 @@ func runFastPathUpdate(ctx context.Context, entry *protocol.FastPath, vars fastP
 // read_command is also available, it polls briefly to confirm absence and falls
 // back to the agent if the object still exists after polling.
 func runFastPathDelete(ctx context.Context, deleteTemplate, readTemplate []string, vars fastPathVars) error {
-	if _, err := runFastPathCommandFor(ctx, deleteTemplate, cmdKindReadOrDelete, vars, fastPathDeleteTimeout); err != nil {
+	if _, err := runFastPathCommandFor(ctx, deleteTemplate, cmdKindReadOrDelete, vars); err != nil {
 		return fmt.Errorf("delete_command failed: %w", err)
 	}
 	if len(readTemplate) == 0 {
@@ -1216,7 +1215,7 @@ func queryLeavesReferenced(template []string, queryJSON json.RawMessage) bool {
 // runFastPathAction executes a cached invoke_command template and returns any
 // trimmed stdout output on exit 0.
 func runFastPathAction(ctx context.Context, template []string, vars fastPathVars) (string, error) {
-	raw, err := runFastPathCommandFor(ctx, template, cmdKindActionInvoke, vars, fastPathWriteTimeout)
+	raw, err := runFastPathCommandFor(ctx, template, cmdKindActionInvoke, vars)
 	if err != nil {
 		return "", fmt.Errorf("invoke_command failed: %w", err)
 	}
