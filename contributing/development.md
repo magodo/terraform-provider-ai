@@ -23,6 +23,13 @@
 go generate ./...
 ```
 
+## Observability (`TF_LOG`)
+
+The provider streams the agent subprocess's **stderr** live via `tflog`, one entry per line. **Stdout** is captured and logged once when the agent exits, as the parsed JSON response.
+
+- `TF_LOG_PROVIDER=DEBUG terraform apply` — logs each RPC invocation, live stderr lines, the complete JSON response, fast-path hits/fallbacks, and RPC duration.
+- `TF_LOG_PROVIDER=TRACE terraform apply` — additionally logs the full prompt, including provider `settings` and state.
+
 ## Tests
 
 ```sh
