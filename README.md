@@ -229,7 +229,7 @@ The provider streams both stdout and stderr lines from the agent subprocess live
 ## Tests
 
 ```sh
-go test ./...                                     # unit tests
-TEST_REAL_PI=1 go test -count=1 ./internal/agent  # real `pi` CLI + local mock model server
-tests/lifecycle.sh                                # real `terraform` CLI end-to-end lifecycle test
+go test ./...                                         # unit tests (no terraform binary required)
+TF_ACC=1 go test -v -run TestAcc ./internal/provider  # parallel terraform-plugin-testing acceptance suite (pure Go mock agent + in-process REST backend)
+TEST_REAL_PI=1 go test -count=1 ./internal/agent      # real `pi` CLI + local mock model server
 ```
