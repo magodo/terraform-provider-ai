@@ -14,11 +14,12 @@ import (
 
 const ProtocolVersion = 6
 
-// Terraform Plugin Protocol v6 resource RPC method names.
+// Terraform Plugin Protocol v6 resource & data source RPC method names.
 const (
 	MethodPlanResourceChange  = "PlanResourceChange"
 	MethodReadResource        = "ReadResource"
 	MethodApplyResourceChange = "ApplyResourceChange"
+	MethodReadDataSource      = "ReadDataSource"
 )
 
 // ProviderContext carries the provider-level prompt/context that applies to
@@ -107,6 +108,12 @@ type ApplyResourceChangeRequest struct {
 	PriorState   json.RawMessage `json:"prior_state"`
 	PlannedState json.RawMessage `json:"planned_state"`
 	Config       json.RawMessage `json:"config"`
+}
+
+// ReadDataSourceRequest mirrors tfprotov6.ReadDataSourceRequest.
+type ReadDataSourceRequest struct {
+	TypeName string          `json:"type_name"`
+	Config   json.RawMessage `json:"config"`
 }
 
 // AttributePath represents a tfprotov6 AttributePath in JSON. It unmarshals
@@ -228,6 +235,21 @@ type ApplyResourceChangeResponse struct {
 	Diagnostics []Diagnostic    `json:"diagnostics,omitempty"`
 }
 
+// ReadDataSourceResponse mirrors tfprotov6.ReadDataSourceResponse.
+type ReadDataSourceResponse struct {
+	State       json.RawMessage `json:"state"`
+	FastPath    *FastPath       `json:"fast_path,omitempty"`
+	Diagnostics []Diagnostic    `json:"diagnostics,omitempty"`
+}
+
+// DataSourceState is the JSON representation of an ai_resource data source state.
+type DataSourceState struct {
+	ID       string          `json:"id"`
+	ParentID string          `json:"parent_id,omitempty"`
+	Kind     string          `json:"kind"`
+	Output   json.RawMessage `json:"output"`
+}
+
 // ResourceState is the JSON representation of an ai_resource state object.
 type ResourceState struct {
 	ID         string          `json:"id"`
@@ -247,4 +269,10 @@ func IsExplicitNull(raw json.RawMessage) bool {
 func IsJSONObject(raw []byte) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return len(trimmed) > 0 && trimmed[0] == '{' && json.Valid(trimmed)
+}
+
+// IsJSONObjectOrArray reports whether raw is a valid JSON object or array.
+func IsJSONObjectOrArray(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid(trimmed)
 }

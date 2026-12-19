@@ -104,6 +104,7 @@ type commandKind int
 
 const (
 	cmdKindReadOrDelete commandKind = iota
+	cmdKindDataRead
 	cmdKindCreate
 	cmdKindUpdate
 )
@@ -115,8 +116,12 @@ func validateCommandTemplate(cmd []string) error {
 }
 
 func validateCommandTemplateFor(cmd []string, ck commandKind) error {
-	if len(cmd) < 2 {
-		return errors.New("command must include an executable and at least one argument")
+	minLen := 2
+	if ck == cmdKindDataRead {
+		minLen = 1
+	}
+	if len(cmd) < minLen {
+		return errors.New("command must include an executable and required arguments")
 	}
 	exe := strings.TrimSpace(cmd[0])
 	if exe == "" {
@@ -139,13 +144,13 @@ func validateCommandTemplateFor(cmd []string, ck commandKind) error {
 		for _, m := range placeholderPattern.FindAllStringSubmatch(arg, -1) {
 			name := m[1]
 			switch {
-			case name == "id", strings.HasPrefix(name, "output."):
+			case name == "id", strings.HasPrefix(name, "output."), strings.HasPrefix(name, "query."):
 				hasInstanceRef = true
 			case strings.HasPrefix(name, "properties."):
 				hasInstanceRef = true
 				hasPayloadRef = true
 			case name == "properties_json", name == "body_json", name == "patch_json", name == "merged_json":
-				if ck == cmdKindReadOrDelete {
+				if ck == cmdKindReadOrDelete || ck == cmdKindDataRead {
 					return fmt.Errorf("payload placeholder %q is not allowed in read/delete command", m[0])
 				}
 				hasPayloadRef = true
@@ -162,6 +167,8 @@ func validateCommandTemplateFor(cmd []string, ck commandKind) error {
 		if !hasInstanceRef {
 			return errors.New("command arguments must reference {{id}}, {{properties.<key>}}, or {{output.<key>}}")
 		}
+	case cmdKindDataRead:
+		// Singleton data sources may have no instance placeholder.
 	case cmdKindCreate:
 		if !hasPayloadRef {
 			return errors.New("create_command must reference {{properties_json}}, {{body_json}}, or {{properties.<key>}}")
@@ -186,26 +193,30 @@ func validatePropertyPath(p protocol.AttributePath) bool {
 	return true
 }
 
-func sanitizeFastPath(fp *protocol.FastPath) (*protocol.FastPath, bool) {
+func sanitizeFastPathFor(fp *protocol.FastPath, isDataSource bool) (*protocol.FastPath, bool) {
 	if fp == nil {
 		return nil, false
 	}
 	out := &protocol.FastPath{}
 	hasAny := false
 
-	if len(fp.ReadCommand) > 0 && validateCommandTemplateFor(fp.ReadCommand, cmdKindReadOrDelete) == nil {
+	readKind := cmdKindReadOrDelete
+	if isDataSource {
+		readKind = cmdKindDataRead
+	}
+	if len(fp.ReadCommand) > 0 && validateCommandTemplateFor(fp.ReadCommand, readKind) == nil {
 		out.ReadCommand = slices.Clone(fp.ReadCommand)
 		hasAny = true
 	}
-	if len(fp.CreateCommand) > 0 && validateCommandTemplateFor(fp.CreateCommand, cmdKindCreate) == nil {
+	if !isDataSource && len(fp.CreateCommand) > 0 && validateCommandTemplateFor(fp.CreateCommand, cmdKindCreate) == nil {
 		out.CreateCommand = slices.Clone(fp.CreateCommand)
 		hasAny = true
 	}
-	if len(fp.UpdateCommand) > 0 && validateCommandTemplateFor(fp.UpdateCommand, cmdKindUpdate) == nil {
+	if !isDataSource && len(fp.UpdateCommand) > 0 && validateCommandTemplateFor(fp.UpdateCommand, cmdKindUpdate) == nil {
 		out.UpdateCommand = slices.Clone(fp.UpdateCommand)
 		hasAny = true
 	}
-	if len(fp.DeleteCommand) > 0 && validateCommandTemplateFor(fp.DeleteCommand, cmdKindReadOrDelete) == nil {
+	if !isDataSource && len(fp.DeleteCommand) > 0 && validateCommandTemplateFor(fp.DeleteCommand, cmdKindReadOrDelete) == nil {
 		out.DeleteCommand = slices.Clone(fp.DeleteCommand)
 		hasAny = true
 	}
@@ -233,6 +244,10 @@ func sanitizeFastPath(fp *protocol.FastPath) (*protocol.FastPath, bool) {
 		hasAny = true
 	}
 	return out, hasAny
+}
+
+func sanitizeFastPath(fp *protocol.FastPath) (*protocol.FastPath, bool) {
+	return sanitizeFastPathFor(fp, false)
 }
 
 func appendUniquePath(dst []protocol.AttributePath, p protocol.AttributePath) []protocol.AttributePath {
@@ -311,14 +326,15 @@ func loadFastPathEntry(pctx protocol.ProviderContext, kind string) (*protocol.Fa
 	if entry.Kind != kind {
 		return nil, false
 	}
-	return sanitizeFastPath(&entry.FastPath)
+	return sanitizeFastPathFor(&entry.FastPath, strings.HasPrefix(kind, "data:"))
 }
 
 // saveFastPathEntry merges valid fields from fp (and optional validated
 // property keys) into the cached entry for (pctx, kind) under a per-key mutex
 // and cross-process file lock, then atomically renames the cache file.
 func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, kind string, fp *protocol.FastPath, validatedPropsJSON json.RawMessage) {
-	sanitized, hasIncoming := sanitizeFastPath(fp)
+	isData := strings.HasPrefix(kind, "data:")
+	sanitized, hasIncoming := sanitizeFastPathFor(fp, isData)
 	if !hasIncoming {
 		return
 	}
@@ -360,7 +376,7 @@ func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, kind 
 	if raw, err := os.ReadFile(cachePath); err == nil {
 		var prev fastPathCacheFile
 		if json.Unmarshal(raw, &prev) == nil && prev.Kind == kind {
-			existing, _ = sanitizeFastPath(&prev.FastPath)
+			existing, _ = sanitizeFastPathFor(&prev.FastPath, isData)
 		}
 	}
 
@@ -412,6 +428,7 @@ type fastPathVars struct {
 	Kind            string
 	Properties      json.RawMessage
 	PriorProperties json.RawMessage
+	Query           json.RawMessage
 	Output          json.RawMessage
 	Settings        json.RawMessage
 }
@@ -489,6 +506,8 @@ func lookupPlaceholder(name string, vars fastPathVars, referencedTopKeys map[str
 		return buildMergedJSON(vars.Output, vars.Properties)
 	case strings.HasPrefix(name, "properties."):
 		return lookupJSONScalar(vars.Properties, strings.TrimPrefix(name, "properties."))
+	case strings.HasPrefix(name, "query."):
+		return lookupJSONScalar(vars.Query, strings.TrimPrefix(name, "query."))
 	case strings.HasPrefix(name, "output."):
 		return lookupJSONScalar(vars.Output, strings.TrimPrefix(name, "output."))
 	case strings.HasPrefix(name, "settings."):
@@ -713,6 +732,19 @@ func runFastPathRead(ctx context.Context, template []string, vars fastPathVars) 
 	return json.RawMessage(raw), nil
 }
 
+// runFastPathDataRead executes a cached data-source read_command template and
+// returns the raw JSON object or array printed to stdout on exit 0.
+func runFastPathDataRead(ctx context.Context, template []string, vars fastPathVars) (json.RawMessage, error) {
+	raw, err := runFastPathCommandFor(ctx, template, cmdKindDataRead, vars, fastPathReadTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if !protocol.IsJSONObjectOrArray(raw) {
+		return nil, errors.New("fast-path stdout was not a JSON object or array")
+	}
+	return json.RawMessage(raw), nil
+}
+
 // runFastPathCreate executes a cached create_command template and returns the
 // created object's ID and JSON representation.
 func runFastPathCreate(ctx context.Context, entry *protocol.FastPath, vars fastPathVars) (id string, outputJSON json.RawMessage, err error) {
@@ -880,6 +912,43 @@ func isPathCovered(candidate protocol.AttributePath, allowed []protocol.Attribut
 		}
 	}
 	return false
+}
+
+// queryLeavesReferenced reports whether every leaf key in queryJSON is
+// referenced via {{query.<dot.path>}} in template[1:]. When queryJSON is empty
+// or null, returns true.
+func queryLeavesReferenced(template []string, queryJSON json.RawMessage) bool {
+	if len(queryJSON) == 0 || bytes.Equal(bytes.TrimSpace(queryJSON), []byte("null")) {
+		return true
+	}
+	if !protocol.IsJSONObject(queryJSON) {
+		return false
+	}
+	var root any
+	dec := json.NewDecoder(bytes.NewReader(queryJSON))
+	dec.UseNumber()
+	if err := dec.Decode(&root); err != nil {
+		return false
+	}
+	var leaves []protocol.AttributePath
+	walkJSONLeafPaths([]string{"query"}, root, &leaves)
+	if len(leaves) == 0 {
+		return true
+	}
+	for _, leaf := range leaves {
+		placeholder := "{{" + strings.Join(leaf, ".") + "}}"
+		found := false
+		for _, arg := range template[1:] {
+			if strings.Contains(arg, placeholder) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 func buildFastPathVars(state *resourceModel, pctx protocol.ProviderContext) fastPathVars {

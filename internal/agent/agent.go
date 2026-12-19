@@ -107,6 +107,14 @@ Include fast_path fields for what just succeeded (never guess untested commands)
 - On delete: delete_command (shell-free argv with placeholders that deletes the resource) and optional notes.
 Response JSON schema:
 {"new_state": {"id": "<stable remote id>", "kind": "<kind>", "output": {...}} | null, "fast_path": {"read_command": [...], "create_command": [...], "update_command": [...], "delete_command": [...], "id_path": "id", "immutable_paths": [...], "known_keys": [...], "notes": "..."}, "diagnostics": []}`,
+
+	protocol.MethodReadDataSource: `RPC: ReadDataSource
+Read an existing remote object or query result described by request.config (kind, and optional id, parent_id, query) using local tools. Do NOT modify any remote resource.
+Return the stable remote identifier in state.id (matching request.config.id if provided) and the full state-safe remote JSON representation (object or array) in state.output.
+If the requested object does not exist, is ambiguous, or cannot be read, return an ERROR diagnostic (do not return null state without an ERROR diagnostic).
+Whenever a single direct shell-free command produces the exact JSON for state.output on exit 0, include fast_path.read_command as an argv array (not bash/sh, no pipes/redirects) using placeholders {{id}}, {{parent_id}}, {{kind}}, {{query.<key>}}, and/or {{settings.<key>}}, plus optional fast_path.id_path (dot-path to the ID in the JSON output; defaults to "id") and compact fast_path.notes.
+Response JSON schema:
+{"state": {"id": "<stable remote id>", "kind": "<same kind>", "output": {...}|[...]}, "fast_path": {"read_command": ["<exe>", "..."], "id_path": "id", "notes": "..."}, "diagnostics": []}`,
 }
 
 // BuildPrompt renders the prompt sent to the agent CLI for a protocol v6 RPC.

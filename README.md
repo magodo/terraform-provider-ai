@@ -61,15 +61,41 @@ resource "ai_resource" "docs" {
 
 Dynamic value conversion and managed-field masking use [`github.com/magodo/terraform-plugin-framework-helper`](https://github.com/magodo/terraform-plugin-framework-helper).
 
+## Data Source Schema (`data "ai_resource"`)
+
+```hcl
+# Look up by ID:
+data "ai_resource" "existing_rg" {
+  kind = "Microsoft.Resources/resourceGroups"
+  id   = "/subscriptions/${var.subscription_id}/resourceGroups/rg-existing"
+}
+
+# Or look up by parent_id + query:
+data "ai_resource" "existing_vnet" {
+  parent_id = data.ai_resource.existing_rg.id
+  kind      = "Microsoft.Network/virtualNetworks"
+  query = {
+    name = "vnet-existing"
+  }
+}
+```
+
+- **`kind` (required string)**: platform-qualified object or query type.
+- **`id` (optional, computed string)**: known remote identifier to look up; populated from the observed object when omitted.
+- **`parent_id` (optional string)**: parent scope or container for the lookup.
+- **`query` (optional dynamic)**: lookup parameters or filters identifying the remote object.
+- **`output` (computed dynamic)**: full state-safe remote API representation (object or array) observed by the agent.
+
 ## Protocol v6 Agent Contract
 
-Each resource lifecycle hook invokes the agent CLI directly with a JSON envelope following **Terraform Plugin Protocol v6** (`tfprotov6`) RPCs:
+Each resource and data source lifecycle hook invokes the agent CLI directly with a JSON envelope following **Terraform Plugin Protocol v6** (`tfprotov6`) RPCs:
 
 | RPC Method | Request Fields | Expected JSON Response |
 | --- | --- | --- |
 | `PlanResourceChange` | `type_name`, `prior_state`, `proposed_new_state`, `config` | `{"requires_replace": [...], "diagnostics": [...]}` |
 | `ReadResource` | `type_name`, `current_state` | `{"new_state": {"id", "kind", "output"} \| null, "diagnostics": [...]}` |
 | `ApplyResourceChange` | `type_name`, `prior_state`, `planned_state`, `config` | `{"new_state": {"id", "kind", "output"} \| null, "diagnostics": [...]}` |
+| `ReadDataSource` | `type_name`, `config` | `{"state": {"id", "kind", "output"}, "diagnostics": [...]}` |
 
 - Structural checks run locally in `ValidateConfig`; semantic validation and replacement planning run in `PlanResourceChange`.
 

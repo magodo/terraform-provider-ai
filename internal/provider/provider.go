@@ -74,7 +74,9 @@ func (p *aiProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *p
 }
 
 func (p *aiProvider) DataSources(_ context.Context) []func() datasource.DataSource {
-	return nil
+	return []func() datasource.DataSource{
+		NewAIDataSource,
+	}
 }
 
 func (p *aiProvider) Resources(_ context.Context) []func() resource.Resource {
@@ -136,7 +138,9 @@ func (p *aiProvider) Configure(ctx context.Context, req provider.ConfigureReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.ResourceData = &providerConfig{model: m}
+	cfg := &providerConfig{model: m}
+	resp.ResourceData = cfg
+	resp.DataSourceData = cfg
 }
 
 type providerConfig struct {
