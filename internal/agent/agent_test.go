@@ -1,8 +1,12 @@
 package agent
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/magodo/terraform-provider-ai/internal/protocol"
 )
@@ -169,6 +174,24 @@ func TestExtractJSONObject(t *testing.T) {
 	}
 }
 
+func TestReadLineLimitedTruncatesAndContinues(t *testing.T) {
+	long := strings.Repeat("x", 100)
+	r := bufio.NewReaderSize(strings.NewReader(long+"\nnext\r\nlast"), 16)
+
+	line, truncated, err := readLineLimited(r, 10)
+	if err != nil || !truncated || string(line) != strings.Repeat("x", 10) {
+		t.Fatalf("overlong line: got %q truncated=%v err=%v", line, truncated, err)
+	}
+	line, truncated, err = readLineLimited(r, 10)
+	if err != nil || truncated || string(line) != "next" {
+		t.Fatalf("line after truncated one: got %q truncated=%v err=%v", line, truncated, err)
+	}
+	line, truncated, err = readLineLimited(r, 10)
+	if !errors.Is(err, io.EOF) || truncated || string(line) != "last" {
+		t.Fatalf("final unterminated line: got %q truncated=%v err=%v", line, truncated, err)
+	}
+}
+
 func TestInvoke(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("requires sh")
@@ -230,6 +253,51 @@ func TestInvoke(t *testing.T) {
 		var resp protocol.ReadResourceResponse
 		if err := Invoke(t.Context(), cfg, env, &resp); err == nil {
 			t.Fatal("expected error for unknown JSON field")
+		}
+	})
+
+	// Regression: a single stderr line longer than maxStderrBytes used to stop
+	// stderr draining, blocking the agent on a full pipe until the timeout.
+	t.Run("keeps draining stderr after an overlong line", func(t *testing.T) {
+		// ~512 KiB single stderr line (8x maxStderrBytes, well beyond the pipe
+		// buffer), then a second line, then a valid response on stdout.
+		script := writeFakeAgent(t, `cat >/dev/null; head -c 524288 /dev/zero | tr '\0' x >&2; printf '\nafter-long-line\n' >&2; printf '{"new_state":null,"diagnostics":[]}\n'`)
+		cfg := Config{Path: script}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		start := time.Now()
+		var resp protocol.ReadResourceResponse
+		if err := Invoke(ctx, cfg, env, &resp); err != nil {
+			t.Fatalf("unexpected error after %s: %v", time.Since(start), err)
+		}
+		if elapsed := time.Since(start); elapsed > 10*time.Second {
+			t.Fatalf("agent call took %s; stderr was not drained", elapsed)
+		}
+		if !protocol.IsExplicitNull(resp.NewState) {
+			t.Fatalf("expected null new_state, got: %s", resp.NewState)
+		}
+	})
+
+	// Regression: stdout beyond maxStdoutBytes used to stop stdout draining,
+	// blocking the agent on a full pipe until the timeout.
+	t.Run("fails fast when stdout exceeds the cap", func(t *testing.T) {
+		script := writeFakeAgent(t, `cat >/dev/null; head -c 8388608 /dev/zero | tr '\0' x`)
+		cfg := Config{Path: script}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		start := time.Now()
+		var resp protocol.ReadResourceResponse
+		err := Invoke(ctx, cfg, env, &resp)
+		if err == nil {
+			t.Fatal("expected error for oversized stdout")
+		}
+		if elapsed := time.Since(start); elapsed > 10*time.Second {
+			t.Fatalf("agent call took %s; stdout was not drained (err: %v)", elapsed, err)
+		}
+		if !strings.Contains(err.Error(), "exceeded") {
+			t.Fatalf("expected output-exceeded error, got: %v", err)
 		}
 	})
 }

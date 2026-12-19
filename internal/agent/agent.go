@@ -264,6 +264,11 @@ func Invoke(ctx context.Context, cfg Config, env protocol.Envelope, out any) err
 	wg.Wait()
 	waitErr := cmd.Wait()
 
+	// Exceeding the stdout cap aborts the copy, which closes the pipe so the
+	// agent fails fast (typically SIGPIPE); report the real cause instead.
+	if stdoutBuf.Overflowed() {
+		return fmt.Errorf("agent %q stdout exceeded %d bytes; expected a single JSON response object", bin, maxStdoutBytes)
+	}
 	if waitErr != nil {
 		if runCtx.Err() != nil {
 			return runCtx.Err()
@@ -310,13 +315,17 @@ func Invoke(ctx context.Context, cfg Config, env protocol.Envelope, out any) err
 func streamStderr(ctx context.Context, method string, r io.Reader, capture io.Writer) {
 	reader := bufio.NewReaderSize(r, 16*1024)
 	for {
-		line, err := readLineLimited(reader, maxStderrBytes)
-		if len(line) > 0 {
-			_, _ = capture.Write(line)
+		line, truncated, err := readLineLimited(reader, maxStderrBytes)
+		if len(line) > 0 || truncated {
+			logged := string(line)
+			if truncated {
+				logged += fmt.Sprintf("... [truncated: line exceeded %d bytes]", maxStderrBytes)
+			}
+			_, _ = capture.Write([]byte(logged))
 			_, _ = capture.Write([]byte("\n"))
 			tflog.Debug(ctx, "Agent stderr", map[string]any{
 				"method": method,
-				"line":   string(line),
+				"line":   logged,
 			})
 		}
 		if err != nil {
@@ -325,20 +334,27 @@ func streamStderr(ctx context.Context, method string, r io.Reader, capture io.Wr
 	}
 }
 
-func readLineLimited(r *bufio.Reader, limit int) ([]byte, error) {
+// readLineLimited reads one line, keeping at most limit bytes. Overlong lines
+// are truncated and the remainder is discarded up to the next newline, so the
+// caller keeps draining the stream instead of stalling the writer on a full pipe.
+func readLineLimited(r *bufio.Reader, limit int) (line []byte, truncated bool, err error) {
 	var buf []byte
 	for {
 		frag, err := r.ReadSlice('\n')
-		if len(buf)+len(frag) > limit {
-			return nil, fmt.Errorf("line exceeded %d bytes", limit)
+		if !truncated {
+			if room := limit - len(buf); len(frag) > room {
+				buf = append(buf, frag[:room]...)
+				truncated = true
+			} else {
+				buf = append(buf, frag...)
+			}
 		}
-		buf = append(buf, frag...)
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
 		}
 		buf = bytes.TrimSuffix(buf, []byte("\n"))
 		buf = bytes.TrimSuffix(buf, []byte("\r"))
-		return buf, err
+		return buf, truncated, err
 	}
 }
 
@@ -386,29 +402,33 @@ func extractJSONObject(raw []byte) ([]byte, error) {
 	return b, nil
 }
 
+// cappedBuffer collects up to limit bytes. With dropOverflow, excess bytes are
+// silently discarded (keeps draining); otherwise the first excess write returns
+// an error, which makes os/exec close the pipe so the writer fails fast.
+// Either way, Overflowed reports whether the limit was exceeded.
 type cappedBuffer struct {
 	buf          bytes.Buffer
 	limit        int
 	dropOverflow bool
+	overflowed   bool
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
 	rem := c.limit - c.buf.Len()
-	if rem <= 0 {
-		if c.dropOverflow {
-			return len(p), nil
-		}
-		return 0, fmt.Errorf("agent output exceeded %d bytes", c.limit)
+	if len(p) <= rem {
+		return c.buf.Write(p)
 	}
-	if len(p) > rem {
-		if c.dropOverflow {
-			_, _ = c.buf.Write(p[:rem])
-			return len(p), nil
-		}
-		return 0, fmt.Errorf("agent output exceeded %d bytes", c.limit)
+	c.overflowed = true
+	if rem > 0 {
+		_, _ = c.buf.Write(p[:rem])
 	}
-	return c.buf.Write(p)
+	if c.dropOverflow {
+		return len(p), nil
+	}
+	return 0, fmt.Errorf("agent output exceeded %d bytes", c.limit)
 }
+
+func (c *cappedBuffer) Overflowed() bool { return c.overflowed }
 
 func (c *cappedBuffer) Bytes() []byte  { return c.buf.Bytes() }
 func (c *cappedBuffer) String() string { return c.buf.String() }
