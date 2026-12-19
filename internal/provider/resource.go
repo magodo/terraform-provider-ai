@@ -33,7 +33,7 @@ const (
 	privateMaskKey     = "managed_mask"
 	privateImportedKey = "import_resolved"
 
-	// Default per-operation timeouts, overridable via the resource `timeouts` block.
+	// Default per-operation timeouts, overridable via the resource `timeouts` attribute.
 	// Read also bounds PlanResourceChange (plan-time validation) and import.
 	defaultCreateTimeout = 30 * time.Minute
 	defaultReadTimeout   = 5 * time.Minute
@@ -120,14 +120,12 @@ func aiResourceSchema() schema.Schema {
 				Optional:    true,
 				Description: "Allow user-defined property naming/structure mapped by the agent via new_state.properties (overrides provider flexible_properties; defaults to false, meaning strict exact-key projection from new_state.output).",
 			},
-		},
-		Blocks: map[string]schema.Block{
-			"timeouts": resourceTimeoutsBlock(),
+			"timeouts": resourceTimeoutsAttribute(),
 		},
 	}
 }
 
-// resourceTimeoutsOpts configures the standard `timeouts` block with the
+// resourceTimeoutsOpts configures the standard `timeouts` attribute with the
 // provider's per-operation defaults documented in each attribute.
 var resourceTimeoutsOpts = timeouts.Opts{
 	Create:            true,
@@ -140,10 +138,10 @@ var resourceTimeoutsOpts = timeouts.Opts{
 	DeleteDescription: "Maximum duration for deleting the object (only applies when the timeout value was saved into state before the destroy). Defaults to `30m`.",
 }
 
-func resourceTimeoutsBlock() schema.Block {
-	blk, _ := timeouts.Block(context.Background(), resourceTimeoutsOpts).(schema.SingleNestedBlock)
-	blk.MarkdownDescription = "Per-operation timeouts for agent calls. When a timeout expires the agent process (and any child tools) is terminated."
-	return blk
+func resourceTimeoutsAttribute() schema.Attribute {
+	a, _ := timeouts.Attributes(context.Background(), resourceTimeoutsOpts).(schema.SingleNestedAttribute)
+	a.MarkdownDescription = "Per-operation timeouts for agent calls. When a timeout expires the agent process (and any child tools) is terminated."
+	return a
 }
 
 // nullResourceTimeouts returns a correctly-typed null `timeouts` value for
@@ -1291,7 +1289,7 @@ func (r *aiResource) ImportState(ctx context.Context, req resource.ImportStateRe
 		return
 	}
 
-	// Import has no configuration (and so no timeouts block): use the read default.
+	// Import has no configuration (and so no timeouts attribute): use the read default.
 	ctx, cancel := context.WithTimeout(ctx, defaultReadTimeout)
 	defer cancel()
 

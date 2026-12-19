@@ -18,7 +18,7 @@ provider "ai" {
   alias     = "kuma"
   fast_path = var.fast_path
 
-  agent {
+  agent = {
     path = var.agent_path
     args = var.agent_args
   }

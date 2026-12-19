@@ -79,23 +79,21 @@ func aiActionSchema() actionschema.Schema {
 				Optional:            true,
 				MarkdownDescription: "Enable or disable deterministic fast-path caching (`invoke_command`) for this action (overrides provider `fast_path`; defaults to `false`).",
 			},
-		},
-		Blocks: map[string]actionschema.Block{
-			"timeouts": actionTimeoutsBlock(),
+			"timeouts": actionTimeoutsAttribute(),
 		},
 	}
 }
 
 // defaultActionInvokeTimeout bounds an action invocation (agent call and any
-// fast-path command) unless overridden by its `timeouts { invoke }` block.
+// fast-path command) unless overridden by its `timeouts = { invoke = ... }` attribute.
 const defaultActionInvokeTimeout = 5 * time.Minute
 
-func actionTimeoutsBlock() actionschema.Block {
-	blk, _ := actimeouts.BlockWithOpts(context.Background(), actimeouts.Opts{
+func actionTimeoutsAttribute() actionschema.Attribute {
+	a, _ := actimeouts.AttributesWithOpts(context.Background(), actimeouts.Opts{
 		InvokeDescription: "Maximum duration (e.g. `\"30s\"`, `\"20m\"`) for invoking the action, covering every agent call and fast-path command. Defaults to `5m`.",
-	}).(actionschema.SingleNestedBlock)
-	blk.MarkdownDescription = "Invoke timeout for agent calls. When it expires the agent process (and any child tools) is terminated."
-	return blk
+	}).(actionschema.SingleNestedAttribute)
+	a.MarkdownDescription = "Invoke timeout for agent calls. When it expires the agent process (and any child tools) is terminated."
+	return a
 }
 
 func (a *aiAction) Metadata(_ context.Context, req action.MetadataRequest, resp *action.MetadataResponse) {

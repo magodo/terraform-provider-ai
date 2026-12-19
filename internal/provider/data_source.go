@@ -84,23 +84,21 @@ func aiDataSourceSchema() schema.Schema {
 				Optional:    true,
 				Description: "Enable or disable deterministic fast-path caching for this data source (overrides provider fast_path; defaults to false).",
 			},
-		},
-		Blocks: map[string]schema.Block{
-			"timeouts": dataSourceTimeoutsBlock(),
+			"timeouts": dataSourceTimeoutsAttribute(),
 		},
 	}
 }
 
 // defaultDataSourceReadTimeout bounds a data source read (agent call and any
-// fast-path command) unless overridden by its `timeouts { read }` block.
+// fast-path command) unless overridden by its `timeouts = { read = ... }` attribute.
 const defaultDataSourceReadTimeout = 5 * time.Minute
 
-func dataSourceTimeoutsBlock() schema.Block {
-	blk, _ := dstimeouts.BlockWithOpts(context.Background(), dstimeouts.Opts{
+func dataSourceTimeoutsAttribute() schema.Attribute {
+	a, _ := dstimeouts.AttributesWithOpts(context.Background(), dstimeouts.Opts{
 		ReadDescription: "Maximum duration (e.g. `\"30s\"`, `\"10m\"`) for reading, covering every agent call and fast-path command. Defaults to `5m`.",
-	}).(schema.SingleNestedBlock)
-	blk.MarkdownDescription = "Read timeout for agent calls. When it expires the agent process (and any child tools) is terminated."
-	return blk
+	}).(schema.SingleNestedAttribute)
+	a.MarkdownDescription = "Read timeout for agent calls. When it expires the agent process (and any child tools) is terminated."
+	return a
 }
 
 func (d *aiDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {

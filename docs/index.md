@@ -19,7 +19,7 @@ Each provider alias defines one agent CLI and one target operating context (`set
 
 ```terraform
 provider "ai" {
-  agent {
+  agent = {
     path = "pi"
     args = ["--print", "--no-session"]
   }
@@ -38,7 +38,7 @@ provider "ai" {
   fast_path = true
   prompt    = "Prefer idempotent API calls and never recreate resources on in-place updates."
 
-  agent {
+  agent = {
     path = "copilot"
     args = ["--silent", "--no-ask-user", "--allow-all", "--no-sandbox"]
   }
@@ -52,9 +52,12 @@ provider "ai" {
 
 ## Schema
 
+### Required
+
+- `agent` (Object) Headless agent CLI configuration. The prompt is sent on stdin by default, or substituted wherever `{{prompt}}` appears in `args`. The CLI must print a single JSON response object (optionally wrapped in a markdown code fence) to stdout. See [below for nested schema](#nested--agent).
+
 ### Optional
 
-- `agent` (Block) Headless agent CLI configuration. The prompt is sent on stdin by default, or substituted wherever `{{prompt}}` appears in `args`. The CLI must print a single JSON response object (optionally wrapped in a markdown code fence) to stdout. See [below for nested schema](#nested--agent).
 - `fast_path` (Boolean) Enable deterministic fast-path caching for resources, data sources, and actions by default (defaults to `false`; overridden by per-resource, per-data-source, or per-action `fast_path`). Cache location defaults to `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` and can be overridden via `TF_AI_CACHE_DIR` (or set to `off` to disable globally).
 - `flexible_properties` (Boolean) Opt in to agent-mapped `new_state.properties` (allowing user-chosen key names/structure and semantic formatting) instead of strict exact-key projection from `new_state.output`. Defaults to `false` (strict); overridden by resource-level `flexible_properties`.
 - `prompt` (String) Optional additional prompt applied to every resource, data source, and action under this provider alias.

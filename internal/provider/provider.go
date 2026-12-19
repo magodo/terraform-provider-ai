@@ -67,9 +67,8 @@ func (p *aiProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *p
 				Optional:            true,
 				MarkdownDescription: "Opt in to agent-mapped `new_state.properties` (allowing user-chosen key names/structure and semantic formatting) instead of strict exact-key projection from `new_state.output`. Defaults to `false` (strict); overridden by resource-level `flexible_properties`.",
 			},
-		},
-		Blocks: map[string]schema.Block{
-			"agent": schema.SingleNestedBlock{
+			"agent": schema.SingleNestedAttribute{
+				Required:            true,
 				MarkdownDescription: "Headless agent CLI configuration. The prompt is sent on stdin by default, or substituted wherever `{{prompt}}` appears in `args`. The CLI must print a single JSON response object (optionally wrapped in a markdown code fence) to stdout.",
 				Attributes: map[string]schema.Attribute{
 					"path": schema.StringAttribute{
@@ -113,7 +112,7 @@ func (p *aiProvider) RenderOption() tffwdocs.ProviderRenderOption {
 				Header: "Basic Configuration",
 				HCL: `
 provider "ai" {
-  agent {
+  agent = {
     path = "pi"
     args = ["--print", "--no-session"]
   }
@@ -132,7 +131,7 @@ provider "ai" {
   fast_path = true
   prompt    = "Prefer idempotent API calls and never recreate resources on in-place updates."
 
-  agent {
+  agent = {
     path = "copilot"
     args = ["--silent", "--no-ask-user", "--allow-all", "--no-sandbox"]
   }
@@ -165,8 +164,8 @@ func (m providerModel) validate(ctx context.Context, diags *diag.Diagnostics) {
 	if m.Agent.IsNull() {
 		diags.AddAttributeError(
 			path.Root("agent"),
-			"Missing agent block",
-			"Configure an agent { ... } block specifying the agent CLI path and args.",
+			"Missing agent configuration",
+			"Configure the agent = { ... } attribute specifying the agent CLI path and args.",
 		)
 		return
 	}
@@ -213,7 +212,7 @@ type providerConfig struct {
 	model providerModel
 }
 
-// contextKnown reports whether the provider context and agent block are known
+// contextKnown reports whether the provider context and agent attribute are known
 // enough to invoke the agent CLI.
 func (c *providerConfig) contextKnown() bool {
 	if c == nil {
@@ -259,11 +258,11 @@ func (c *providerConfig) flexiblePropertiesEnabled(override types.Bool) bool {
 
 func (c *providerConfig) agentConfig(ctx context.Context) (agent.Config, error) {
 	if c == nil || c.model.Agent.IsNull() || !dynamic.IsFullyKnown(c.model.Agent) {
-		return agent.Config{}, errors.New("provider agent block is not yet known")
+		return agent.Config{}, errors.New("provider agent attribute is not yet known")
 	}
 	var a agentModel
 	if diags := c.model.Agent.As(ctx, &a, basetypes.ObjectAsOptions{}); diags.HasError() {
-		return agent.Config{}, errors.New("invalid agent block configuration")
+		return agent.Config{}, errors.New("invalid agent attribute configuration")
 	}
 	var extraArgs []string
 	if !a.Args.IsNull() {

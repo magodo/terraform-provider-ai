@@ -73,7 +73,7 @@ resource "ai_resource" "storage" {
 
 	~> If the value of this attribute changes, Terraform will destroy and recreate the resource.
 - `prompt` (String) Optional per-resource prompt passed to the agent in addition to provider prompt.
-- `timeouts` (Block) Per-operation timeouts for agent calls. When a timeout expires the agent process (and any child tools) is terminated. See [below for nested schema](#nested--timeouts).
+- `timeouts` (Object) Per-operation timeouts for agent calls. When a timeout expires the agent process (and any child tools) is terminated. See [below for nested schema](#nested--timeouts).
 
 ### Read-Only
 

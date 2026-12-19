@@ -7,7 +7,7 @@ terraform {
 }
 
 provider "ai" {
-  agent {
+  agent = {
     path = "pi"
     args = ["--print", "--no-session"]
   }

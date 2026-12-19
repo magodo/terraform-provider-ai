@@ -35,7 +35,7 @@ data "ai_resources" "demo_rgs" {
 - `parent_id` (String) Optional identifier of the parent scope or container for the query.
 - `prompt` (String) Optional per-data-source prompt passed to the agent in addition to provider prompt.
 - `query` (Dynamic) Optional filter parameters for the collection query.
-- `timeouts` (Block) Read timeout for agent calls. When it expires the agent process (and any child tools) is terminated. See [below for nested schema](#nested--timeouts).
+- `timeouts` (Object) Read timeout for agent calls. When it expires the agent process (and any child tools) is terminated. See [below for nested schema](#nested--timeouts).
 
 ### Read-Only
 

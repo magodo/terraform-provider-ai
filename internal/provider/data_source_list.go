@@ -78,9 +78,7 @@ func aiDataSourcesSchema() schema.Schema {
 				Optional:    true,
 				Description: "Enable or disable deterministic fast-path caching for this data source (overrides provider fast_path; defaults to false).",
 			},
-		},
-		Blocks: map[string]schema.Block{
-			"timeouts": dataSourceTimeoutsBlock(),
+			"timeouts": dataSourceTimeoutsAttribute(),
 		},
 	}
 }

@@ -55,7 +55,7 @@ action "ai_action" "verify" {
 - `parameters` (Dynamic) Optional input parameters or payload for the action.
 - `prompt` (String) Optional per-action prompt passed to the agent in addition to provider prompt.
 - `target_id` (String) Optional identifier of the target resource or scope to act upon.
-- `timeouts` (Block) Invoke timeout for agent calls. When it expires the agent process (and any child tools) is terminated. See [below for nested schema](#nested--timeouts).
+- `timeouts` (Object) Invoke timeout for agent calls. When it expires the agent process (and any child tools) is terminated. See [below for nested schema](#nested--timeouts).
 
 <a id="nested--timeouts"></a>
 ### Nested Schema for `timeouts`

@@ -84,7 +84,7 @@ func (h *accHarness) providerBlock(fastPath, flexible bool) string {
 provider "ai" {
   fast_path           = %t
   flexible_properties = %t
-  agent {
+  agent = {
     path = %q
     args = %s
   }
@@ -1006,7 +1006,7 @@ action "ai_action" "bad" {
 	})
 }
 
-// TestAccResourceTimeouts exercises the standard `timeouts` block: invalid
+// TestAccResourceTimeouts exercises the standard `timeouts` attribute: invalid
 // durations are rejected at validate time, an operation exceeding its
 // configured timeout terminates the agent with a clear error (and leaves no
 // orphaned remote object), and valid timeouts round-trip through state.
@@ -1025,7 +1025,7 @@ resource "ai_resource" "svc" {
   parent_id = "/scopes/prod"
   kind      = "svc"
   properties = { name = "slow" }
-  timeouts {
+  timeouts = {
     create = "not-a-duration"
   }
 }
@@ -1044,7 +1044,7 @@ resource "ai_resource" "svc" {
   parent_id = "/scopes/prod"
   kind      = "svc"
   properties = { name = "slow" }
-  timeouts {
+  timeouts = {
     create = "2s"
   }
 }
@@ -1067,7 +1067,7 @@ resource "ai_resource" "svc" {
   parent_id = "/scopes/prod"
   kind      = "svc"
   properties = { name = "ok" }
-  timeouts {
+  timeouts = {
     create = "45m"
     read   = "1m"
   }
@@ -1083,7 +1083,7 @@ resource "ai_resource" "svc" {
 	})
 }
 
-// TestAccDataSourceTimeout: a data source read exceeding `timeouts { read }`
+// TestAccDataSourceTimeout: a data source read exceeding `timeouts = { read = ... }`
 // terminates the agent with a clear error.
 func TestAccDataSourceTimeout(t *testing.T) {
 	h := newAccHarness(t)
@@ -1102,7 +1102,7 @@ func TestAccDataSourceTimeout(t *testing.T) {
 data "ai_resource" "slow" {
   kind = "app"
   id   = %q
-  timeouts {
+  timeouts = {
     read = "2s"
   }
 }
@@ -1119,7 +1119,7 @@ data "ai_resource" "slow" {
 data "ai_resource" "slow" {
   kind = "app"
   id   = %q
-  timeouts {
+  timeouts = {
     read = "1m"
   }
 }
@@ -1132,7 +1132,7 @@ data "ai_resource" "slow" {
 	})
 }
 
-// TestAccActionTimeout: an action exceeding `timeouts { invoke }` terminates
+// TestAccActionTimeout: an action exceeding `timeouts = { invoke = ... }` terminates
 // the agent with a clear error.
 func TestAccActionTimeout(t *testing.T) {
 	h := newAccHarness(t)
@@ -1166,7 +1166,7 @@ action "ai_action" "notify" {
     target_id = ai_resource.app.id
     kind      = "app"
     action    = "notify"
-    timeouts {
+    timeouts = {
       invoke = "2s"
     }
   }
@@ -1179,7 +1179,7 @@ action "ai_action" "notify" {
 }
 
 // TestAccFastPathHonorsOperationTimeout: a cached fast-path command is bounded
-// by the operation timeout (here `timeouts { read = "2s" }`) rather than a
+// by the operation timeout (here `timeouts = { read = "2s" }`) rather than a
 // fixed internal cap.
 func TestAccFastPathHonorsOperationTimeout(t *testing.T) {
 	h := newAccHarness(t)
@@ -1190,7 +1190,7 @@ resource "ai_resource" "svc" {
   parent_id = "/scopes/prod"
   kind      = "svc"
   properties = { name = "fp" }
-  timeouts {
+  timeouts = {
     read = "2s"
   }
 }

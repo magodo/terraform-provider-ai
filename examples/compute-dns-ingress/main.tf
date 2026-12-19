@@ -16,7 +16,7 @@ provider "ai" {
   alias     = "adguard"
   fast_path = var.fast_path
 
-  agent {
+  agent = {
     path = var.agent_path
     args = var.agent_args
   }
@@ -31,7 +31,7 @@ provider "ai" {
   alias     = "caddy"
   fast_path = var.fast_path
 
-  agent {
+  agent = {
     path = var.agent_path
     args = var.agent_args
   }
