@@ -37,6 +37,8 @@ docker_network.lab                  (official docker)
 - **[Lightpanda](https://lightpanda.io/)** (`lightpanda` binary on `PATH`)
 - **`terraform-provider-ai`** installed locally (via `dev_overrides` or local plugin directory)
 
+> **Security note (demo shortcut):** to keep this example self-contained, the Uptime Kuma admin credentials (`var.admin_username` / `var.admin_password`) are passed to the agent through provider `settings`. Settings are sent in every prompt to the agent and its model vendor, and logged at `TF_LOG_PROVIDER=TRACE`. That is acceptable for a throwaway local container, but for real systems keep secrets out of `settings` and let the agent's tools authenticate themselves. See the [Security Considerations](../../docs/guides/security.md) guide.
+
 Initialize providers:
 
 ```sh

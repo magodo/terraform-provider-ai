@@ -49,19 +49,20 @@ func (p *aiProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *p
 	resp.Schema = schema.Schema{
 		Description: "An AI-driven Terraform provider that delegates resource lifecycle operations to a pre-installed agent CLI.",
 		MarkdownDescription: "An AI-driven Terraform provider that delegates resource, data source, and action operations to any user-configured headless agent CLI (`pi`, `claude`, `codex`, `copilot`, or a custom script).\n\n" +
-			"Each provider alias defines one agent CLI and one target operating context (`settings` + `prompt`) shared by every resource, data source, and action referencing that alias.",
+			"Each provider alias defines one agent CLI and one target operating context (`settings` + `prompt`) shared by every resource, data source, and action referencing that alias.\n\n" +
+			"~> **Security:** the agent runs with your local privileges on every `plan` and `apply`, configuration and state are sent to the agent (and its model vendor), and cached fast-path commands are executed without re-review.",
 		Attributes: map[string]schema.Attribute{
 			"settings": schema.DynamicAttribute{
 				Optional:            true,
-				MarkdownDescription: "Arbitrary provider context (platform, scope, endpoint, authentication hints, conventions, etc.) passed in `provider_context.settings` to every operation and used to partition the fast-path cache.",
+				MarkdownDescription: "Arbitrary provider context (platform, scope, endpoint, authentication hints, conventions, etc.) passed in `provider_context.settings` to every operation and used to partition the fast-path cache. Sent in every prompt to the agent (and its model vendor) and logged at `TF_LOG_PROVIDER=TRACE`: do not put secrets here; let the agent's tools authenticate themselves instead.",
 			},
 			"prompt": schema.StringAttribute{
 				Optional:            true,
-				MarkdownDescription: "Optional additional prompt applied to every resource, data source, and action under this provider alias.",
+				MarkdownDescription: "Optional additional prompt applied to every resource, data source, and action under this provider alias. Sent to the agent (and its model vendor) on every call: do not put secrets here.",
 			},
 			"fast_path": schema.BoolAttribute{
 				Optional:            true,
-				MarkdownDescription: "Enable deterministic fast-path caching for resources, data sources, and actions by default (defaults to `false`; overridden by per-resource, per-data-source, or per-action `fast_path`). Cache location defaults to `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` and can be overridden via `TF_AI_CACHE_DIR` (or set to `off` to disable globally).",
+				MarkdownDescription: "Enable deterministic fast-path caching for resources, data sources, and actions by default (defaults to `false`; overridden by per-resource, per-data-source, or per-action `fast_path`). Cache location defaults to `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` and can be overridden via `TF_AI_CACHE_DIR` (or set to `off` to disable globally). Cached commands run without agent review, and plans answered from the cache skip semantic validation of values.",
 			},
 			"flexible_properties": schema.BoolAttribute{
 				Optional:            true,

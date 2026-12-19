@@ -114,7 +114,7 @@ func aiResourceSchema() schema.Schema {
 			},
 			"fast_path": schema.BoolAttribute{
 				Optional:    true,
-				Description: "Enable or disable deterministic fast-path caching for this resource (overrides provider fast_path; defaults to false).",
+				Description: "Enable or disable deterministic fast-path caching for this resource (overrides provider fast_path; defaults to false). When enabled, plans answered from the cache check only key coverage and immutable fields (values are not semantically validated until apply), and cached commands run without agent review.",
 			},
 			"flexible_properties": schema.BoolAttribute{
 				Optional:    true,

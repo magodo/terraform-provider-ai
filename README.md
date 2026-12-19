@@ -18,10 +18,14 @@ An AI-driven Terraform provider built on `terraform-plugin-framework` (Protocol 
 
 ## Observability (`TF_LOG`)
 
-The provider streams stdout and stderr from the agent subprocess live via `tflog`:
+The provider streams the agent subprocess's **stderr** live via `tflog`, one entry per line. **Stdout** is captured and logged once when the agent exits, as the parsed JSON response.
 
 - `TF_LOG_PROVIDER=DEBUG terraform apply` — logs each RPC invocation, live stderr lines, the complete JSON response, fast-path hits/fallbacks, and RPC duration.
-- `TF_LOG_PROVIDER=TRACE terraform apply` — additionally logs the full prompt.
+- `TF_LOG_PROVIDER=TRACE terraform apply` — additionally logs the full prompt, including provider `settings` and state.
+
+## Security
+
+The agent runs with your local privileges on every `plan` and `apply`, configuration and state are sent to the agent (and its model vendor), and cached fast-path commands run without agent review. Read the [Security Considerations](docs/guides/security.md) guide before use.
 
 ## Contributing
 

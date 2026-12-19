@@ -5,6 +5,8 @@ description: |-
   An AI-driven Terraform provider that delegates resource, data source, and action operations to any user-configured headless agent CLI (`pi`, `claude`, `codex`, `copilot`, or a custom script).
 
   Each provider alias defines one agent CLI and one target operating context (`settings` + `prompt`) shared by every resource, data source, and action referencing that alias.
+
+  ~> **Security:** the agent runs with your local privileges on every `plan` and `apply`, configuration and state are sent to the agent (and its model vendor), and cached fast-path commands are executed without re-review.
 ---
 
 # ai Provider
@@ -12,6 +14,8 @@ description: |-
 An AI-driven Terraform provider that delegates resource, data source, and action operations to any user-configured headless agent CLI (`pi`, `claude`, `codex`, `copilot`, or a custom script).
 
 Each provider alias defines one agent CLI and one target operating context (`settings` + `prompt`) shared by every resource, data source, and action referencing that alias.
+
+~> **Security:** the agent runs with your local privileges on every `plan` and `apply`, configuration and state are sent to the agent (and its model vendor), and cached fast-path commands are executed without re-review.
 
 ## Example Usage
 
@@ -58,10 +62,10 @@ provider "ai" {
 
 ### Optional
 
-- `fast_path` (Boolean) Enable deterministic fast-path caching for resources, data sources, and actions by default (defaults to `false`; overridden by per-resource, per-data-source, or per-action `fast_path`). Cache location defaults to `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` and can be overridden via `TF_AI_CACHE_DIR` (or set to `off` to disable globally).
+- `fast_path` (Boolean) Enable deterministic fast-path caching for resources, data sources, and actions by default (defaults to `false`; overridden by per-resource, per-data-source, or per-action `fast_path`). Cache location defaults to `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` and can be overridden via `TF_AI_CACHE_DIR` (or set to `off` to disable globally). Cached commands run without agent review, and plans answered from the cache skip semantic validation of values.
 - `flexible_properties` (Boolean) Opt in to agent-mapped `new_state.properties` (allowing user-chosen key names/structure and semantic formatting) instead of strict exact-key projection from `new_state.output`. Defaults to `false` (strict); overridden by resource-level `flexible_properties`.
-- `prompt` (String) Optional additional prompt applied to every resource, data source, and action under this provider alias.
-- `settings` (Dynamic) Arbitrary provider context (platform, scope, endpoint, authentication hints, conventions, etc.) passed in `provider_context.settings` to every operation and used to partition the fast-path cache.
+- `prompt` (String) Optional additional prompt applied to every resource, data source, and action under this provider alias. Sent to the agent (and its model vendor) on every call: do not put secrets here.
+- `settings` (Dynamic) Arbitrary provider context (platform, scope, endpoint, authentication hints, conventions, etc.) passed in `provider_context.settings` to every operation and used to partition the fast-path cache. Sent in every prompt to the agent (and its model vendor) and logged at `TF_LOG_PROVIDER=TRACE`: do not put secrets here; let the agent's tools authenticate themselves instead.
 
 <a id="nested--agent"></a>
 ### Nested Schema for `agent`

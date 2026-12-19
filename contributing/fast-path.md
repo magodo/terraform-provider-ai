@@ -25,7 +25,11 @@ As operations succeed, the agent lazily populates `fast_path` fields:
 - **`update_command`**: shell-free `argv` template (also supporting `{{patch_json}}` for changed keys and `{{merged_json}}` which refreshes live `output` and deep-merges `planned_state.properties` to preserve unmanaged fields) for deterministic `Update`.
 - **`delete_command`**: shell-free `argv` template for `Delete` (verified absent via `read_command` with brief polling when available).
 - **`invoke_command`**: shell-free `argv` template (using `{{action}}`, `{{target_id}}`, `{{kind}}`, `{{parameters.<key>}}`, `{{parameters_json}}`, `{{settings.<key>}}`) for deterministic `InvokeAction`.
-- **`immutable_paths` & `known_keys`**: validated property paths used to evaluate `PlanResourceChange` locally in 0ms when all configured keys are already known (unseen keys always fall back to the agent).
+- **`immutable_paths` & `known_keys`**: validated property paths used to evaluate `PlanResourceChange` locally in 0ms when all configured keys are already known (unseen keys always fall back to the agent). A locally answered plan checks only key coverage and immutable-field changes: **values are not semantically validated** (e.g. an out-of-range number passes plan and fails at apply).
 - **`notes`**: compact platform notes (working API version, ID/payload shape, CLI syntax) injected via `fast_path_context.cached` on subsequent LLM calls for the same `kind` to skip discovery turns.
 
 **Automatic fallback & self-healing:** any fast-path failure (404, expired auth, async delete still in progress, CLI error, or invalid output) falls back to the agent with `fast_path_context.fallback_error`, allowing the agent to inspect live state, recover, and update the cached recipe.
+
+## Trust Model
+
+Cached commands are executed **without the agent reviewing them again**. The shell-free check only rejects executables named like common shells (`sh`, `bash`, `pwsh`, ...); interpreters such as `env`, `python`, or `node` still run arbitrary code, and `{{output.*}}` values come from remote data and are passed as whole arguments (a value starting with `-` may be parsed as a flag). The cache is a performance feature, not a sandbox: see the user-facing [Security Considerations](../docs/guides/security.md) guide.

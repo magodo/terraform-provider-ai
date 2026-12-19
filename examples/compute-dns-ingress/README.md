@@ -19,7 +19,7 @@ A plain AI agent can easily create these resources once, but struggles on day-2 
 2. **Previewable, Two-Phase Diffs (`plan` before `apply`):** Full blast radius (`+ create`, `~ update`, `-/+ replace`) is computed and reviewed *before* mutating anything.
 3. **Surgical Co-Ownership & Drift Healing:** Unmanaged objects (and unmanaged fields) created by humans in the UI are left untouched, while drift on managed resources/fields is precisely detected and repaired.
 4. **Hybrid DAG with Official Providers:** `ai_resource` plugs directly into the same Terraform dependency graph as official providers, consuming `docker_container.app[k].name` and `ai_resource.dns[k].properties.domain` seamlessly.
-5. **`for_each` Scale + Fast-Path Caching (0 LLM Calls):** Once `ai_resource` learns a `kind`, subsequent refreshes, plans, and deletes run deterministically in ~0.2s with **0 LLM calls**, falling back to the agent only on unexpected failures or unseen fields.
+5. **`for_each` Scale + Fast-Path Caching:** Once `ai_resource` learns a `kind`, plans and deletes — and refreshes, where the API can read a single object (Caddy) — run deterministically in ~0.2s with **0 LLM calls**. Everything else falls back to the agent: unexpected failures, unseen fields, and operations the API cannot express as one command that prints the object (AdGuard refreshes, and creates on both platforms, whose APIs return empty bodies).
 
 ## Architecture
 
@@ -98,14 +98,17 @@ curl -sH 'Host: payments.demo.internal' http://127.0.0.1:8080
 #    http://127.0.0.1:3000  (Filters -> DNS Rewrites)
 ```
 
-### Act 2 — Zero-Token Fast-Path Refresh
+### Act 2 — Fast-Path Refresh (and Its Limits)
 Run `terraform plan` right after apply:
 
 ```sh
 TF_LOG_PROVIDER=DEBUG terraform plan
 ```
 
-Watch the logs: all `adguard/dns_rewrite` and `caddy/route` reads hit the **fast-path cache** in fractions of a second with **0 LLM calls**.
+Watch the logs (`Fast-path ReadResource succeeded` vs. `Invoking agent CLI`):
+- **`caddy/route`** refreshes hit the **fast-path cache** (a cached `GET /id/<id>`) in fractions of a second with **0 LLM calls**.
+- **`adguard/dns_rewrite`** refreshes still **call the agent once per rewrite**: AdGuard Home has no endpoint that reads a single rewrite (`/control/rewrite/list` returns all of them as an array), while a cached `read_command` must print exactly the one matching object.
+- Because nothing changed in the configuration, planning itself makes no further agent calls.
 
 ### Act 3 — Human Co-Ownership & Surgical Drift Healing
 Open **AdGuard Home** at `http://127.0.0.1:3000` → **Filters → DNS Rewrites** and make **two manual changes**:
@@ -134,7 +137,7 @@ terraform apply -var='apps=["payments","auth","billing"]'
 ```
 
 - `search`'s Caddy route, AdGuard DNS rewrite, and Docker container are cleanly destroyed in reverse dependency order.
-- `billing` is onboarded across all 3 platforms (reusing the learned fast-path recipes).
+- `billing` is onboarded across all 3 platforms: its plan is answered from the learned fast-path cache, while the creates themselves still go through the agent (reusing cached notes to skip API discovery).
 - `notes.home.internal` remains untouched.
 
 Verify `billing` works immediately:
