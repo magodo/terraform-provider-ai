@@ -134,7 +134,17 @@ Each resource and data source lifecycle hook invokes the agent CLI directly with
 
 Fast-path caching is **disabled by default**. Enable it with `fast_path = true` at the provider, resource, or data source level (lower level takes priority).
 
-When enabled, each `(provider_context, kind)` pair (and query shape for data sources) maintains a local, concurrency-safe cache under `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` (override with `TF_AI_CACHE_DIR=/path`, or disable globally with `TF_AI_CACHE_DIR=off`). Cache updates use a per-key mutex, file lock (`flock`), read-merge-write, and atomic rename so parallel resources never clobber each other.
+When enabled, each cache entry is stored under `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` (override with `TF_AI_CACHE_DIR=/path`, or disable globally with `TF_AI_CACHE_DIR=off`) using a 3-level hierarchy:
+
+```text
+<cacheDir>/
+  <settings_prefix>-<provider_context_hash>/
+    <kind>/
+      resource.json
+      data_<query_or_lookup_scope>-<scope_hash>.json
+```
+
+Cache updates use a per-file mutex, file lock (`flock`), read-merge-write, and atomic rename so parallel resources never clobber each other.
 
 As operations succeed, the agent lazily populates `fast_path` fields:
 

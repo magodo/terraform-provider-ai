@@ -166,19 +166,19 @@ func (d *aiDataSource) Read(ctx context.Context, req datasource.ReadRequest, res
 	}
 
 	queryJSON, _ := dynamic.ToJSON(cfg.Query)
-	cacheKey := dataFastPathKind(&cfg, queryJSON)
+	scope := dataFastPathScope(&cfg, queryJSON)
 
 	cfg.ID = types.StringValue(ds.ID)
 	cfg.Output = outVal
 	resp.Diagnostics.Append(resp.State.Set(ctx, &cfg)...)
 	if fpEnabled {
-		d.cacheFastPath(ctx, cacheKey, agentResp.FastPath, queryJSON)
+		d.cacheFastPath(ctx, scope, agentResp.FastPath, queryJSON)
 	}
 }
 
-// dataFastPathKind builds a cache key that distinguishes data source lookups
+// dataFastPathScope builds a cache scope that distinguishes data source lookups
 // by kind, presence of id/parent_id, and the exact key structure of query.
-func dataFastPathKind(cfg *dataSourceModel, queryJSON json.RawMessage) string {
+func dataFastPathScope(cfg *dataSourceModel, queryJSON json.RawMessage) fastPathScope {
 	hasID := !cfg.ID.IsNull() && !cfg.ID.IsUnknown() && strings.TrimSpace(cfg.ID.ValueString()) != ""
 	hasParent := !cfg.ParentID.IsNull() && !cfg.ParentID.IsUnknown() && strings.TrimSpace(cfg.ParentID.ValueString()) != ""
 	queryShape := ""
@@ -189,7 +189,13 @@ func dataFastPathKind(cfg *dataSourceModel, queryJSON json.RawMessage) string {
 			queryShape = "non-object"
 		}
 	}
-	return fmt.Sprintf("data:%s|id=%t|parent=%t|q=%s", cfg.Kind.ValueString(), hasID, hasParent, queryShape)
+	return fastPathScope{
+		Kind:         cfg.Kind.ValueString(),
+		IsDataSource: true,
+		HasID:        hasID,
+		HasParentID:  hasParent,
+		QueryShape:   queryShape,
+	}
 }
 
 func (d *aiDataSource) tryFastPathRead(ctx context.Context, cfg *dataSourceModel) (fallbackErr string, handled bool) {
@@ -203,14 +209,14 @@ func (d *aiDataSource) tryFastPathRead(ctx context.Context, cfg *dataSourceModel
 	kind := cfg.Kind.ValueString()
 	queryJSON, _ := dynamic.ToJSON(cfg.Query)
 	hasQuery := len(queryJSON) > 0 && !bytes.Equal(bytes.TrimSpace(queryJSON), []byte("null"))
-	cacheKey := dataFastPathKind(cfg, queryJSON)
+	scope := dataFastPathScope(cfg, queryJSON)
 
-	entry, ok := loadFastPathEntry(pctx, cacheKey)
+	entry, ok := loadFastPathEntry(pctx, scope)
 	if (!ok || len(entry.ReadCommand) == 0) && !hasQuery && !cfg.ID.IsNull() && strings.TrimSpace(cfg.ID.ValueString()) != "" {
 		// Reuse a managed resource's cached read_command only when looking up
 		// solely by id (no query filters) and the command does not depend on
 		// {{properties.*}} or {{output.*}}.
-		if resEntry, rok := loadFastPathEntry(pctx, kind); rok && len(resEntry.ReadCommand) > 0 {
+		if resEntry, rok := loadFastPathEntry(pctx, resourceFastPathScope(kind)); rok && len(resEntry.ReadCommand) > 0 {
 			joined := strings.Join(resEntry.ReadCommand[1:], " ")
 			if !strings.Contains(joined, "{{properties.") && !strings.Contains(joined, "{{output.") {
 				entry = resEntry
@@ -287,7 +293,7 @@ func (d *aiDataSource) tryFastPathRead(ctx context.Context, cfg *dataSourceModel
 	return "", true
 }
 
-func (d *aiDataSource) cacheFastPath(ctx context.Context, cacheKey string, fp *protocol.FastPath, queryJSON json.RawMessage) {
+func (d *aiDataSource) cacheFastPath(ctx context.Context, scope fastPathScope, fp *protocol.FastPath, queryJSON json.RawMessage) {
 	if d.cfg == nil || fp == nil {
 		return
 	}
@@ -295,8 +301,9 @@ func (d *aiDataSource) cacheFastPath(ctx context.Context, cacheKey string, fp *p
 	toSave := *fp
 	if len(toSave.ReadCommand) > 0 && !queryLeavesReferenced(toSave.ReadCommand, queryJSON) {
 		tflog.Debug(ctx, "Ignoring data source fast-path read_command that does not reference all query keys", map[string]any{
-			"cache_key": cacheKey,
-			"command":   toSave.ReadCommand,
+			"kind":    scope.Kind,
+			"scope":   scope.fileBaseName(),
+			"command": toSave.ReadCommand,
 		})
 		toSave.ReadCommand = nil
 	}
@@ -304,7 +311,7 @@ func (d *aiDataSource) cacheFastPath(ctx context.Context, cacheKey string, fp *p
 	if err != nil {
 		return
 	}
-	saveFastPathEntry(ctx, pctx, cacheKey, &toSave, nil)
+	saveFastPathEntry(ctx, pctx, scope, &toSave, nil)
 }
 
 func (d *aiDataSource) invokeRPC(
@@ -338,9 +345,9 @@ func (d *aiDataSource) invokeRPC(
 	kind := cfg.Kind.ValueString()
 	if fpEnabled && kind != "" {
 		queryJSON, _ := dynamic.ToJSON(cfg.Query)
-		cached, hasCached := loadFastPathEntry(pctx, dataFastPathKind(cfg, queryJSON))
+		cached, hasCached := loadFastPathEntry(pctx, dataFastPathScope(cfg, queryJSON))
 		if !hasCached {
-			cached, hasCached = loadFastPathEntry(pctx, kind)
+			cached, hasCached = loadFastPathEntry(pctx, resourceFastPathScope(kind))
 		}
 		if hasCached || fallbackErr != "" {
 			fpCtx = &protocol.FastPathContext{

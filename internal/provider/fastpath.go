@@ -58,8 +58,25 @@ var (
 )
 
 type fastPathCacheFile struct {
-	Kind string `json:"kind"`
+	Kind  string `json:"kind"`
+	Scope string `json:"scope,omitempty"`
 	protocol.FastPath
+}
+
+// fastPathScope identifies a cache entry within a provider context.
+// The resulting directory layout is:
+//
+//	<cacheDir>/<settings_prefix>-<provider_hash>/<kind>/<other>.json
+type fastPathScope struct {
+	Kind         string
+	IsDataSource bool
+	HasID        bool
+	HasParentID  bool
+	QueryShape   string
+}
+
+func resourceFastPathScope(kind string) fastPathScope {
+	return fastPathScope{Kind: kind}
 }
 
 func keyMutex(key string) *sync.Mutex {
@@ -83,21 +100,171 @@ func fastPathCacheDir() (string, bool) {
 	return filepath.Join(base, "terraform-provider-ai", "fastpath"), true
 }
 
-func fastPathKey(pctx protocol.ProviderContext, kind string) (string, error) {
+// providerContextDirName returns a deterministic directory name composed of a
+// sanitized prefix derived from provider settings and a SHA-256 hash suffix of
+// the full provider context (settings + instructions).
+func providerContextDirName(pctx protocol.ProviderContext) (string, error) {
 	raw, err := json.Marshal(struct {
 		Settings     json.RawMessage `json:"settings,omitempty"`
 		Instructions string          `json:"instructions,omitempty"`
-		Kind         string          `json:"kind"`
 	}{
 		Settings:     pctx.Settings,
 		Instructions: pctx.Instructions,
-		Kind:         kind,
 	})
 	if err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), nil
+	hashSuffix := hex.EncodeToString(sum[:8]) // 16 hex chars
+
+	prefix := settingsPrefix(pctx.Settings, 48)
+	return prefix + "-" + hashSuffix, nil
+}
+
+func settingsPrefix(settings json.RawMessage, maxLen int) string {
+	trimmed := bytes.TrimSpace(settings)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "default"
+	}
+
+	var decoded any
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&decoded); err != nil {
+		return "default"
+	}
+
+	var rawPrefix string
+	switch v := decoded.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			switch val := v[k].(type) {
+			case string:
+				parts = append(parts, k+"_"+val)
+			case json.Number:
+				parts = append(parts, k+"_"+val.String())
+			case bool:
+				parts = append(parts, k+"_"+strconv.FormatBool(val))
+			default:
+				parts = append(parts, k)
+			}
+		}
+		rawPrefix = strings.Join(parts, "-")
+	case string:
+		rawPrefix = v
+	case json.Number:
+		rawPrefix = v.String()
+	case bool:
+		rawPrefix = strconv.FormatBool(v)
+	default:
+		rawPrefix = "settings"
+	}
+
+	s := sanitizePathSegment(rawPrefix)
+	if len(s) > maxLen {
+		s = strings.TrimRight(s[:maxLen], "-_.")
+	}
+	if s == "" {
+		return "default"
+	}
+	return s
+}
+
+func sanitizePathSegment(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	prevSep := false
+	for _, r := range s {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-':
+			b.WriteRune(r)
+			prevSep = false
+		default:
+			if !prevSep && b.Len() > 0 {
+				b.WriteByte('_')
+				prevSep = true
+			}
+		}
+	}
+	out := strings.Trim(b.String(), "._-")
+	if out == "" || out == "." || out == ".." {
+		return "unknown"
+	}
+	return out
+}
+
+func (s fastPathScope) fileBaseName() string {
+	if !s.IsDataSource {
+		return "resource"
+	}
+
+	canonical := fmt.Sprintf("id=%t|parent=%t|q=%s", s.HasID, s.HasParentID, s.QueryShape)
+	sum := sha256.Sum256([]byte(canonical))
+	hashSuffix := hex.EncodeToString(sum[:6]) // 12 hex chars
+
+	parts := []string{"data"}
+	if s.HasID {
+		parts = append(parts, "id")
+	}
+	if s.HasParentID {
+		parts = append(parts, "parent")
+	}
+	if s.QueryShape != "" {
+		qKeys := queryShapeTopKeys(s.QueryShape)
+		if len(qKeys) > 0 {
+			parts = append(parts, "q-"+strings.Join(qKeys, "-"))
+		} else {
+			parts = append(parts, "q")
+		}
+	}
+	if len(parts) == 1 {
+		parts = append(parts, "singleton")
+	}
+
+	label := sanitizePathSegment(strings.Join(parts, "_"))
+	if len(label) > 48 {
+		label = strings.TrimRight(label[:48], "-_.")
+	}
+	return label + "-" + hashSuffix
+}
+
+func queryShapeTopKeys(queryShape string) []string {
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(queryShape), &obj); err != nil || len(obj) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, sanitizePathSegment(k))
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// fastPathFileLocation returns the parent directory, file base name, and full
+// JSON path for (pctx, scope):
+//
+//	<cacheDir>/<settings_prefix>-<provider_hash>/<kind>/<other>.json
+func fastPathFileLocation(pctx protocol.ProviderContext, scope fastPathScope) (dir, fileBase, fullPath string, ok bool) {
+	root, enabled := fastPathCacheDir()
+	if !enabled {
+		return "", "", "", false
+	}
+	pctxDir, err := providerContextDirName(pctx)
+	if err != nil {
+		return "", "", "", false
+	}
+	kindDir := sanitizePathSegment(scope.Kind)
+	fileBase = scope.fileBaseName()
+	dir = filepath.Join(root, pctxDir, kindDir)
+	fullPath = filepath.Join(dir, fileBase+".json")
+	return dir, fileBase, fullPath, true
 }
 
 type commandKind int
@@ -306,16 +473,12 @@ func mergeFastPathData(base, incoming *protocol.FastPath) *protocol.FastPath {
 	return merged
 }
 
-func loadFastPathEntry(pctx protocol.ProviderContext, kind string) (*protocol.FastPath, bool) {
-	dir, ok := fastPathCacheDir()
+func loadFastPathEntry(pctx protocol.ProviderContext, scope fastPathScope) (*protocol.FastPath, bool) {
+	_, fileBase, cachePath, ok := fastPathFileLocation(pctx, scope)
 	if !ok {
 		return nil, false
 	}
-	key, err := fastPathKey(pctx, kind)
-	if err != nil {
-		return nil, false
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, key+".json"))
+	raw, err := os.ReadFile(cachePath)
 	if err != nil {
 		return nil, false
 	}
@@ -323,18 +486,17 @@ func loadFastPathEntry(pctx protocol.ProviderContext, kind string) (*protocol.Fa
 	if err := json.Unmarshal(raw, &entry); err != nil {
 		return nil, false
 	}
-	if entry.Kind != kind {
+	if entry.Kind != scope.Kind || (entry.Scope != "" && entry.Scope != fileBase) {
 		return nil, false
 	}
-	return sanitizeFastPathFor(&entry.FastPath, strings.HasPrefix(kind, "data:"))
+	return sanitizeFastPathFor(&entry.FastPath, scope.IsDataSource)
 }
 
 // saveFastPathEntry merges valid fields from fp (and optional validated
-// property keys) into the cached entry for (pctx, kind) under a per-key mutex
+// property keys) into the cached entry for (pctx, scope) under a per-path mutex
 // and cross-process file lock, then atomically renames the cache file.
-func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, kind string, fp *protocol.FastPath, validatedPropsJSON json.RawMessage) {
-	isData := strings.HasPrefix(kind, "data:")
-	sanitized, hasIncoming := sanitizeFastPathFor(fp, isData)
+func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, scope fastPathScope, fp *protocol.FastPath, validatedPropsJSON json.RawMessage) {
+	sanitized, hasIncoming := sanitizeFastPathFor(fp, scope.IsDataSource)
 	if !hasIncoming {
 		return
 	}
@@ -349,47 +511,43 @@ func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, kind 
 		}
 	}
 
-	dir, ok := fastPathCacheDir()
+	dir, fileBase, cachePath, ok := fastPathFileLocation(pctx, scope)
 	if !ok {
-		return
-	}
-	key, err := fastPathKey(pctx, kind)
-	if err != nil {
 		return
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
 
-	mu := keyMutex(key)
+	mu := keyMutex(cachePath)
 	mu.Lock()
 	defer mu.Unlock()
 
-	unlock, err := lockFile(filepath.Join(dir, key+".lock"))
+	unlock, err := lockFile(filepath.Join(dir, fileBase+".lock"))
 	if err != nil {
 		return
 	}
 	defer unlock()
 
 	var existing *protocol.FastPath
-	cachePath := filepath.Join(dir, key+".json")
 	if raw, err := os.ReadFile(cachePath); err == nil {
 		var prev fastPathCacheFile
-		if json.Unmarshal(raw, &prev) == nil && prev.Kind == kind {
-			existing, _ = sanitizeFastPathFor(&prev.FastPath, isData)
+		if json.Unmarshal(raw, &prev) == nil && prev.Kind == scope.Kind && (prev.Scope == "" || prev.Scope == fileBase) {
+			existing, _ = sanitizeFastPathFor(&prev.FastPath, scope.IsDataSource)
 		}
 	}
 
 	merged := mergeFastPathData(existing, sanitized)
 	payload, err := json.MarshalIndent(fastPathCacheFile{
-		Kind:     kind,
+		Kind:     scope.Kind,
+		Scope:    fileBase,
 		FastPath: *merged,
 	}, "", "  ")
 	if err != nil {
 		return
 	}
 
-	tmp, err := os.CreateTemp(dir, key+".*.tmp")
+	tmp, err := os.CreateTemp(dir, fileBase+".*.tmp")
 	if err != nil {
 		return
 	}
@@ -409,7 +567,8 @@ func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, kind 
 	}
 
 	tflog.Debug(ctx, "Updated fast-path cache", map[string]any{
-		"kind":               kind,
+		"kind":               scope.Kind,
+		"path":               cachePath,
 		"has_read_command":   len(merged.ReadCommand) > 0,
 		"has_create_command": len(merged.CreateCommand) > 0,
 		"has_update_command": len(merged.UpdateCommand) > 0,

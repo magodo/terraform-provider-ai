@@ -127,25 +127,26 @@ func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
 	pctxB := protocol.ProviderContext{Settings: json.RawMessage(`{"subscription_id":"sub-b"}`)}
 
 	// Concurrently merge distinct fields into the same (pctxA, kind) cache entry.
+	scopeDoc := resourceFastPathScope("local/doc")
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(3)
 		go func() {
 			defer wg.Done()
-			saveFastPathEntry(t.Context(), pctxA, "local/doc", &protocol.FastPath{
+			saveFastPathEntry(t.Context(), pctxA, scopeDoc, &protocol.FastPath{
 				ReadCommand: []string{"cat", "{{id}}"},
 				Notes:       "local json file",
 			}, nil)
 		}()
 		go func() {
 			defer wg.Done()
-			saveFastPathEntry(t.Context(), pctxA, "local/doc", &protocol.FastPath{
+			saveFastPathEntry(t.Context(), pctxA, scopeDoc, &protocol.FastPath{
 				DeleteCommand: []string{"rm", "{{id}}"},
 			}, nil)
 		}()
 		go func() {
 			defer wg.Done()
-			saveFastPathEntry(t.Context(), pctxA, "local/doc", &protocol.FastPath{
+			saveFastPathEntry(t.Context(), pctxA, scopeDoc, &protocol.FastPath{
 				ImmutablePaths: []protocol.AttributePath{{"properties", "name"}},
 				KnownKeys:      []protocol.AttributePath{{"properties", "name"}, {"properties", "tags"}, {"properties"}}, // root ["properties"] must be ignored
 			}, json.RawMessage(`{"name":"a","tags":{"env":"dev"}}`))
@@ -153,7 +154,22 @@ func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
 	}
 	wg.Wait()
 
-	got, ok := loadFastPathEntry(pctxA, "local/doc")
+	// Verify 3-level folder layout: <settings_prefix>-<hash16>/<kind>/resource.json
+	_, _, cachePath, ok := fastPathFileLocation(pctxA, scopeDoc)
+	if !ok {
+		t.Fatal("expected cache file location")
+	}
+	rel, err := filepath.Rel(cacheDir, cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	const wantPrefix = "subscription_id_sub-a-"
+	if len(parts) != 3 || !strings.HasPrefix(parts[0], wantPrefix) || len(strings.TrimPrefix(parts[0], wantPrefix)) != 16 || parts[1] != "local_doc" || parts[2] != "resource.json" {
+		t.Fatalf("unexpected cache folder layout: %q (parts=%v)", rel, parts)
+	}
+
+	got, ok := loadFastPathEntry(pctxA, scopeDoc)
 	if !ok {
 		t.Fatal("expected cached entry")
 	}
@@ -176,10 +192,10 @@ func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
 	}
 
 	// Cache miss for different provider context or kind.
-	if _, ok := loadFastPathEntry(pctxB, "local/doc"); ok {
+	if _, ok := loadFastPathEntry(pctxB, scopeDoc); ok {
 		t.Fatal("expected cache miss for different provider context")
 	}
-	if _, ok := loadFastPathEntry(pctxA, "local/other"); ok {
+	if _, ok := loadFastPathEntry(pctxA, resourceFastPathScope("local/other")); ok {
 		t.Fatal("expected cache miss for different kind")
 	}
 
@@ -233,7 +249,7 @@ func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
 
 	// Disabling cache via env var.
 	t.Setenv(fastPathCacheEnv, "off")
-	if _, ok := loadFastPathEntry(pctxA, "local/doc"); ok {
+	if _, ok := loadFastPathEntry(pctxA, scopeDoc); ok {
 		t.Fatal("expected cache disabled when TF_AI_CACHE_DIR=off")
 	}
 }

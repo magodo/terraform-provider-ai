@@ -125,10 +125,29 @@ func TestDataSourceFastPathRead(t *testing.T) {
 			Query: q,
 		}
 		qJSON, _ := dynamic.ToJSON(q)
-		ds.cacheFastPath(ctx, dataFastPathKind(&m, qJSON), &protocol.FastPath{
+		scope := dataFastPathScope(&m, qJSON)
+		ds.cacheFastPath(ctx, scope, &protocol.FastPath{
 			ReadCommand: []string{"cat", "{{settings.store}}/{{query.name}}.json"},
 			IDPath:      "uid",
 		}, qJSON)
+
+		// Verify 3-level folder layout for data source: <settings_prefix>-<hash>/<kind>/data_q-name-<hash>.json
+		pctx, err := pcfg.buildPromptContext()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, dsCachePath, ok := fastPathFileLocation(pctx, scope)
+		if !ok {
+			t.Fatal("expected data source cache path")
+		}
+		rel, err := filepath.Rel(cacheDir, dsCachePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		if len(parts) != 3 || !strings.HasPrefix(parts[0], "store_") || parts[1] != "local_item" || !strings.HasPrefix(parts[2], "data_q-name-") || !strings.HasSuffix(parts[2], ".json") {
+			t.Fatalf("unexpected data source cache folder layout: %q (parts=%v)", rel, parts)
+		}
 
 		fb, handled := ds.tryFastPathRead(ctx, &m)
 		if !handled || fb != "" {
@@ -157,7 +176,7 @@ func TestDataSourceFastPathRead(t *testing.T) {
 
 		// A read_command that omits a query key must NOT be cached.
 		qExpandedJSON, _ := dynamic.ToJSON(qExpanded)
-		ds.cacheFastPath(ctx, dataFastPathKind(&mExpanded, qExpandedJSON), &protocol.FastPath{
+		ds.cacheFastPath(ctx, dataFastPathScope(&mExpanded, qExpandedJSON), &protocol.FastPath{
 			ReadCommand: []string{"cat", "{{settings.store}}/{{query.name}}.json"},
 			IDPath:      "uid",
 		}, qExpandedJSON)
@@ -194,7 +213,7 @@ func TestDataSourceFastPathRead(t *testing.T) {
 		m := dataSourceModel{
 			Kind: types.StringValue("local/account"),
 		}
-		ds.cacheFastPath(ctx, dataFastPathKind(&m, nil), &protocol.FastPath{
+		ds.cacheFastPath(ctx, dataFastPathScope(&m, nil), &protocol.FastPath{
 			ReadCommand: []string{"cat", singletonPath},
 		}, nil)
 		fb, handled := ds.tryFastPathRead(ctx, &m)

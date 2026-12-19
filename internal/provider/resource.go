@@ -336,7 +336,7 @@ func (r *aiResource) tryFastPathPlan(ctx context.Context, hasPrior bool, prior, 
 		return false, false
 	}
 	kind := plan.Kind.ValueString()
-	entry, ok := loadFastPathEntry(pctx, kind)
+	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind))
 	if !ok {
 		return false, false
 	}
@@ -372,7 +372,7 @@ func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, 
 		return "", false
 	}
 	kind := state.Kind.ValueString()
-	entry, ok := loadFastPathEntry(pctx, kind)
+	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind))
 	if !ok || len(entry.ReadCommand) == 0 {
 		return "", false
 	}
@@ -418,7 +418,7 @@ func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel,
 		return resourceModel{}, "", false
 	}
 	kind := plan.Kind.ValueString()
-	entry, ok := loadFastPathEntry(pctx, kind)
+	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind))
 	if !ok || len(entry.CreateCommand) == 0 {
 		return resourceModel{}, "", false
 	}
@@ -483,7 +483,7 @@ func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourc
 		return resourceModel{}, "", false
 	}
 	kind := plan.Kind.ValueString()
-	entry, ok := loadFastPathEntry(pctx, kind)
+	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind))
 	if !ok || len(entry.UpdateCommand) == 0 {
 		return resourceModel{}, "", false
 	}
@@ -550,7 +550,7 @@ func (r *aiResource) tryFastPathDelete(ctx context.Context, state *resourceModel
 		return "", false
 	}
 	kind := state.Kind.ValueString()
-	entry, ok := loadFastPathEntry(pctx, kind)
+	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind))
 	if !ok || len(entry.DeleteCommand) == 0 {
 		return "", false
 	}
@@ -583,7 +583,7 @@ func (r *aiResource) cacheFastPath(ctx context.Context, kind string, fp *protoco
 	if err != nil {
 		return
 	}
-	saveFastPathEntry(ctx, pctx, kind, fp, validatedPropsJSON)
+	saveFastPathEntry(ctx, pctx, resourceFastPathScope(kind), fp, validatedPropsJSON)
 }
 
 func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -881,7 +881,7 @@ func (r *aiResource) invokeRPC(
 
 	var fpCtx *protocol.FastPathContext
 	if fpEnabled && kind != "" {
-		cached, hasCached := loadFastPathEntry(pctx, kind)
+		cached, hasCached := loadFastPathEntry(pctx, resourceFastPathScope(kind))
 		if hasCached || fallbackErr != "" {
 			fpCtx = &protocol.FastPathContext{
 				Cached:        cached,
