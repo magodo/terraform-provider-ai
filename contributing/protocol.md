@@ -1,0 +1,16 @@
+# Protocol v6 Agent Contract
+
+Each lifecycle hook invokes the configured agent CLI directly with a JSON envelope following **Terraform Plugin Protocol v6** (`tfprotov6`) RPCs:
+
+| RPC Method | Request Fields | Expected JSON Response |
+| --- | --- | --- |
+| `PlanResourceChange` | `type_name`, `prior_state`, `proposed_new_state`, `config` | `{"requires_replace": [...], "diagnostics": [...]}` |
+| `ReadResource` | `type_name`, `current_state` | `{"new_state": {"id", "kind", "output"} \| null, "diagnostics": [...]}` |
+| `ApplyResourceChange` | `type_name`, `prior_state`, `planned_state`, `config` | `{"new_state": {"id", "kind", "output"} \| null, "diagnostics": [...]}` |
+| `ImportResourceState` | `type_name`, `id` or `identity` | `{"new_state": {"id", "kind", "parent_id"?, "output"}, "diagnostics": [...]}` |
+| `ReadDataSource` | `type_name`, `config` | `{"state": {"id"*, "kind", "output"}, "diagnostics": [...]}` (*`id` required for `ai_resource`, omitted for `ai_resources`) |
+| `InvokeAction` | `action_type`, `config` | `{"message", "output"?, "diagnostics": [...]}` |
+
+- Structural checks run locally in `ValidateConfig`; semantic validation and replacement planning run in `PlanResourceChange`.
+- Unknown Terraform values are encoded as `null` in the request JSON and listed explicitly in `unknown_paths`.
+- Create, update, and delete all use `ApplyResourceChange` (`prior_state == null` for create, `planned_state == null` for delete, both non-null for in-place update).

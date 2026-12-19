@@ -1,0 +1,29 @@
+# Fast-Path Execution & Learned Context Cache
+
+Fast-path caching is **disabled by default**. Enable it with `fast_path = true` at the provider, resource, data source, or action level (lower level takes priority).
+
+When enabled, each cache entry is stored under `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` (override with `TF_AI_CACHE_DIR=/path`, or disable globally with `TF_AI_CACHE_DIR=off`) using a 3-level hierarchy:
+
+```text
+<cacheDir>/
+  <settings_prefix>-<provider_context_hash>/
+    <kind>/
+      resource.json
+      data_<lookup_scope>-<scope_hash>.json
+      list_<lookup_scope>-<scope_hash>.json
+      action_<action_scope>-<scope_hash>.json
+```
+
+Cache updates use a per-file mutex, file lock (`flock`), read-merge-write, and atomic rename so parallel operations never clobber each other.
+
+As operations succeed, the agent lazily populates `fast_path` fields:
+
+- **`read_command`**: shell-free `argv` template (using `{{id}}`, `{{parent_id}}`, `{{properties.<key>}}`, `{{output.<key>}}`, `{{query.<key>}}`, `{{settings.<key>}}`) used to execute `ReadResource` / `ReadDataSource` directly (~0.2–0.3s, 0 LLM calls). Only exit `0` + valid JSON uses the fast path.
+- **`create_command` & `id_path`**: shell-free `argv` template (also supporting `{{properties_json}}` and `{{body_json}}`, which omits top-level keys already referenced via `{{properties.<key>}}`) for deterministic `Create`. Extracts the remote ID from `id_path` (default `"id"`) and verifies convergence before succeeding.
+- **`update_command`**: shell-free `argv` template (also supporting `{{patch_json}}` for changed keys and `{{merged_json}}` which refreshes live `output` and deep-merges `planned_state.properties` to preserve unmanaged fields) for deterministic `Update`.
+- **`delete_command`**: shell-free `argv` template for `Delete` (verified absent via `read_command` with brief polling when available).
+- **`invoke_command`**: shell-free `argv` template (using `{{action}}`, `{{target_id}}`, `{{kind}}`, `{{parameters.<key>}}`, `{{parameters_json}}`, `{{settings.<key>}}`) for deterministic `InvokeAction`.
+- **`immutable_paths` & `known_keys`**: validated property paths used to evaluate `PlanResourceChange` locally in 0ms when all configured keys are already known (unseen keys always fall back to the agent).
+- **`notes`**: compact platform notes (working API version, ID/payload shape, CLI syntax) injected via `fast_path_context.cached` on subsequent LLM calls for the same `kind` to skip discovery turns.
+
+**Automatic fallback & self-healing:** any fast-path failure (404, expired auth, async delete still in progress, CLI error, or invalid output) falls back to the agent with `fast_path_context.fallback_error`, allowing the agent to inspect live state, recover, and update the cached recipe.
