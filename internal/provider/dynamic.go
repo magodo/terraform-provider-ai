@@ -148,6 +148,12 @@ func decodeObservation(ctx context.Context, currentProps types.Dynamic, mask, pr
 		return types.DynamicNull(), types.DynamicNull(), fmt.Errorf("decode output: %w", err)
 	}
 
+	// Imported resources before their first apply have no ownership mask or
+	// configured properties yet; preserve null properties while refreshing output.
+	if len(mask) == 0 && currentProps.IsNull() {
+		return types.DynamicNull(), fullOutput, nil
+	}
+
 	source := outputJSON
 	if protocol.IsJSONObject(propsJSON) {
 		source = propsJSON

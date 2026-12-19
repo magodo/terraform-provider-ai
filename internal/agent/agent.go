@@ -103,6 +103,18 @@ If the remote object cannot converge to planned_state.properties, return an ERRO
 Response JSON schema:
 {"new_state": {"id": "<stable remote id>", "kind": "<kind>", "output": {...}} | null, "diagnostics": []}`,
 
+	protocol.MethodImportResourceState: `RPC: ImportResourceState
+Locate and read a single existing remote object for Terraform import using local tools. Do NOT create, modify, or delete any remote object.
+Either request.id (deterministic ID string import) or request.identity (structured lookup with optional id, kind, parent_id, and arbitrary key-value attributes) is provided:
+- When request.id is provided: treat request.id as a deterministic remote identifier. Resolve its exact platform-qualified kind, canonical parent_id (if applicable), and full state-safe remote API object (output). new_state.id MUST equal request.id.
+- When request.identity is provided: use ALL provided fields (id, kind, parent_id, and every key-value pair in attributes) together to locate the single matching remote object. Every provided key-value pair must match. If request.identity.id, kind, or parent_id is provided, new_state must match it.
+Strict uniqueness & ambiguity rule (applies to BOTH modes):
+- If 0 remote objects match (not found), return an ERROR diagnostic.
+- If >1 remote objects match, OR if the provided id or identity is ambiguous across multiple resource kinds, scopes, or candidates, return an ERROR diagnostic explaining the ambiguity. Never guess or pick an arbitrary match.
+- Never return new_state: null without an ERROR diagnostic.
+Response JSON schema:
+{"new_state": {"id": "<stable remote id>", "kind": "<platform-qualified kind>", "parent_id": "<optional parent id>", "output": {...}}, "diagnostics": []}`,
+
 	protocol.MethodReadDataSource: `RPC: ReadDataSource
 Read existing remote state described by request.config using local tools. Do NOT modify any remote resource.
 - When request.type_name is "ai_resource" (singular): fetch EXACTLY ONE object. Return its stable remote identifier in state.id (matching request.config.id if provided) and the full state-safe JSON object in state.output. If 0 objects match, >1 objects match ambiguously, or the read fails, return an ERROR diagnostic.
@@ -125,6 +137,10 @@ Supported placeholders (no bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, 
 - On create: create_command (if a single shell-free command creates the object and prints its JSON object), optional id_path (dot-path to the stable ID in the JSON output; defaults to "id"), read_command, immutable_paths, known_keys, and compact notes.
 - On update: update_command (if a single shell-free command safely patches/updates only owned fields without resetting omitted keys), read_command, immutable_paths, known_keys, and compact notes.
 - On delete: delete_command (shell-free argv with placeholders that deletes the resource) and optional notes.`,
+
+	protocol.MethodImportResourceState: `Whenever a single direct shell-free command produces the exact JSON object for new_state.output on exit 0 using {{id}} (and optionally {{parent_id}}, {{kind}}, {{settings.<key>}}), also include a top-level "fast_path" object:
+{"read_command": ["<cli>", "get", "{{id}}", "--output", "json"], "notes": "..."}
+Supported placeholders (no bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, {{kind}}, {{settings.<key>}}.`,
 
 	protocol.MethodReadDataSource: `Whenever a single direct shell-free command produces the exact JSON for state.output on exit 0 (object for "ai_resource", array for "ai_resources") and honors every configured query key, also include a top-level "fast_path" object:
 {"read_command": ["<exe>", "..."], "id_path": "id", "notes": "..."} (id_path applies only to singular "ai_resource").

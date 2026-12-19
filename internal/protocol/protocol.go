@@ -19,6 +19,7 @@ const (
 	MethodPlanResourceChange  = "PlanResourceChange"
 	MethodReadResource        = "ReadResource"
 	MethodApplyResourceChange = "ApplyResourceChange"
+	MethodImportResourceState = "ImportResourceState"
 	MethodReadDataSource      = "ReadDataSource"
 )
 
@@ -240,6 +241,29 @@ type ReadResourceResponse struct {
 
 // ApplyResourceChangeResponse mirrors tfprotov6.ApplyResourceChangeResponse.
 type ApplyResourceChangeResponse struct {
+	NewState    json.RawMessage `json:"new_state"`
+	FastPath    *FastPath       `json:"fast_path,omitempty"`
+	Diagnostics []Diagnostic    `json:"diagnostics,omitempty"`
+}
+
+// ResourceIdentity represents structured identity fields passed during
+// ImportResourceState when importing by identity.
+type ResourceIdentity struct {
+	ID         string            `json:"id,omitempty"`
+	Kind       string            `json:"kind,omitempty"`
+	ParentID   string            `json:"parent_id,omitempty"`
+	Attributes map[string]string `json:"attributes,omitempty"`
+}
+
+// ImportResourceStateRequest mirrors tfprotov6.ImportResourceStateRequest.
+type ImportResourceStateRequest struct {
+	TypeName string            `json:"type_name"`
+	ID       string            `json:"id,omitempty"`
+	Identity *ResourceIdentity `json:"identity,omitempty"`
+}
+
+// ImportResourceStateResponse mirrors tfprotov6.ImportResourceStateResponse.
+type ImportResourceStateResponse struct {
 	NewState    json.RawMessage `json:"new_state"`
 	FastPath    *FastPath       `json:"fast_path,omitempty"`
 	Diagnostics []Diagnostic    `json:"diagnostics,omitempty"`

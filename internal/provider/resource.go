@@ -12,9 +12,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/identityschema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -24,14 +26,17 @@ import (
 )
 
 const (
-	resourceTypeName = "ai_resource"
-	privateMaskKey   = "managed_mask"
+	resourceTypeName   = "ai_resource"
+	privateMaskKey     = "managed_mask"
+	privateImportedKey = "import_resolved"
 )
 
 var (
-	_ resource.Resource               = (*aiResource)(nil)
-	_ resource.ResourceWithConfigure  = (*aiResource)(nil)
-	_ resource.ResourceWithModifyPlan = (*aiResource)(nil)
+	_ resource.Resource                = (*aiResource)(nil)
+	_ resource.ResourceWithConfigure   = (*aiResource)(nil)
+	_ resource.ResourceWithModifyPlan  = (*aiResource)(nil)
+	_ resource.ResourceWithIdentity    = (*aiResource)(nil)
+	_ resource.ResourceWithImportState = (*aiResource)(nil)
 )
 
 // NewAIResource constructs the ai_resource implementation.
@@ -101,6 +106,62 @@ func aiResourceSchema() schema.Schema {
 			},
 		},
 	}
+}
+
+type resourceIdentityModel struct {
+	ID         types.String `tfsdk:"id"`
+	Kind       types.String `tfsdk:"kind"`
+	ParentID   types.String `tfsdk:"parent_id"`
+	Attributes types.List   `tfsdk:"attributes"`
+}
+
+func aiResourceIdentitySchema() identityschema.Schema {
+	return identityschema.Schema{
+		Version: 0,
+		Attributes: map[string]identityschema.Attribute{
+			"id": identityschema.StringAttribute{
+				OptionalForImport: true,
+				Description:       "Stable remote identifier of this object.",
+			},
+			"kind": identityschema.StringAttribute{
+				OptionalForImport: true,
+				Description:       "Platform-qualified object type (for example: Microsoft.Resources/resourceGroups, adguard/dns_rewrite).",
+			},
+			"parent_id": identityschema.StringAttribute{
+				OptionalForImport: true,
+				Description:       "Optional identifier of the parent scope or container for this object.",
+			},
+			"attributes": identityschema.ListAttribute{
+				ElementType:       types.StringType,
+				OptionalForImport: true,
+				Description:       `Arbitrary "key=value" pairs that together uniquely identify a single remote object during import (for example: ["name=ai-example-rg", "location=eastus"]).`,
+			},
+		},
+	}
+}
+
+func (r *aiResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
+	resp.IdentitySchema = aiResourceIdentitySchema()
+}
+
+func canonicalResourceIdentity(id, kind, parentID types.String) resourceIdentityModel {
+	pid := types.StringNull()
+	if !parentID.IsNull() && !parentID.IsUnknown() && strings.TrimSpace(parentID.ValueString()) != "" {
+		pid = types.StringValue(parentID.ValueString())
+	}
+	return resourceIdentityModel{
+		ID:         id,
+		Kind:       kind,
+		ParentID:   pid,
+		Attributes: types.ListNull(types.StringType),
+	}
+}
+
+func setCanonicalIdentity(ctx context.Context, target *tfsdk.ResourceIdentity, m resourceModel, diags *diag.Diagnostics) {
+	if target == nil {
+		return
+	}
+	diags.Append(target.Set(ctx, canonicalResourceIdentity(m.ID, m.Kind, m.ParentID))...)
 }
 
 func (r *aiResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -254,6 +315,8 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	mask, diags := req.Private.GetKey(ctx, privateMaskKey)
 	resp.Diagnostics.Append(diags...)
+	importedFlag, idiags := req.Private.GetKey(ctx, privateImportedKey)
+	resp.Diagnostics.Append(idiags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -262,7 +325,18 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		resp.Diagnostics.AddError("Missing resource ID", "Cannot read resource without a recorded id.")
 		return
 	}
-	if len(mask) == 0 {
+
+	// Terraform invokes Read immediately after ImportState. Since ImportState
+	// already queried the live remote object, clear the one-shot marker and
+	// return the fresh state and canonical identity without a duplicate call.
+	if len(importedFlag) > 0 {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		setCanonicalIdentity(ctx, resp.Identity, state, &resp.Diagnostics)
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateImportedKey, nil)...)
+		return
+	}
+
+	if len(mask) == 0 && !state.Properties.IsNull() {
 		// Reconstruct mask from prior state properties if private state is absent.
 		var err error
 		mask, err = buildManagedMask(state.Properties)
@@ -280,7 +354,10 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		fallbackErr, handled = r.tryFastPathRead(ctx, &state, mask)
 		if handled {
 			resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-			resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
+			setCanonicalIdentity(ctx, resp.Identity, state, &resp.Diagnostics)
+			if len(mask) > 0 {
+				resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
+			}
 			return
 		}
 	}
@@ -292,6 +369,7 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		return
 	}
 
+	requireAgentProps := flexEnabled && len(mask) > 0
 	var agentResp protocol.ReadResourceResponse
 	r.invokeRPC(
 		ctx,
@@ -304,7 +382,7 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		state.Kind.ValueString(),
 		state.Prompt.ValueString(),
 		fpEnabled,
-		flexEnabled,
+		requireAgentProps,
 		fallbackErr,
 		"",
 		&agentResp,
@@ -319,17 +397,20 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 	}
 
 	if protocol.IsExplicitNull(agentResp.NewState) {
+		if resp.Identity != nil && (req.Identity == nil || req.Identity.Raw.IsFullyNull()) {
+			setCanonicalIdentity(ctx, resp.Identity, state, &resp.Diagnostics)
+		}
 		resp.State.RemoveResource(ctx)
 		return
 	}
 
-	rs, err := parseResourceState(agentResp.NewState, state.Kind.ValueString(), state.ParentID.ValueString(), state.ID.ValueString(), flexEnabled)
+	rs, err := parseResourceState(agentResp.NewState, state.Kind.ValueString(), state.ParentID.ValueString(), state.ID.ValueString(), requireAgentProps)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ReadResource response", err.Error())
 		return
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, state.Properties, mask, optionalAgentProps(flexEnabled, rs.Properties), rs.Output)
+	managed, fullOutput, err := decodeObservation(ctx, state.Properties, mask, optionalAgentProps(requireAgentProps, rs.Properties), rs.Output)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ReadResource output", err.Error())
 		return
@@ -338,7 +419,10 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 	state.Properties = managed
 	state.Output = fullOutput
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
+	setCanonicalIdentity(ctx, resp.Identity, state, &resp.Diagnostics)
+	if len(mask) > 0 {
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
+	}
 	if fpEnabled {
 		r.cacheFastPath(ctx, state.Kind.ValueString(), state.Prompt.ValueString(), agentResp.FastPath, nil)
 	}
@@ -629,6 +713,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		created, fallbackErr, handled = r.tryFastPathCreate(ctx, &plan, mask)
 		if handled {
 			resp.Diagnostics.Append(resp.State.Set(ctx, &created)...)
+			setCanonicalIdentity(ctx, resp.Identity, created, &resp.Diagnostics)
 			resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
 			return
 		}
@@ -660,6 +745,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 			FlexibleProperties: plan.FlexibleProperties,
 		}
 		resp.Diagnostics.Append(resp.State.Set(ctx, &partial)...)
+		setCanonicalIdentity(ctx, resp.Identity, partial, &resp.Diagnostics)
 		resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
 		resp.Diagnostics.AddError("Invalid ApplyResourceChange output", err.Error())
 		return
@@ -676,6 +762,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		FlexibleProperties: plan.FlexibleProperties,
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &newState)...)
+	setCanonicalIdentity(ctx, resp.Identity, newState, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
 
 	if !managed.Equal(plan.Properties) {
@@ -690,6 +777,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 			agentResp = recResp
 			managed = reconciled.Properties
 			resp.Diagnostics.Append(resp.State.Set(ctx, &newState)...)
+			setCanonicalIdentity(ctx, resp.Identity, newState, &resp.Diagnostics)
 			resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
 		} else if resp.Diagnostics.HasError() {
 			return
@@ -729,12 +817,9 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		return
 	}
 
-	// If the user only removed keys from properties (relinquished ownership)
-	// and all remaining configured fields already match the observed output,
-	// update Terraform state and mask without issuing any remote write.
-	// If the user only removed keys from properties (relinquished ownership)
-	// or flipped local toggles (prompt/fast_path/flexible_properties) and all
-	// remaining configured fields already match the observed output, update
+	// If the user only removed keys from properties (relinquished ownership),
+	// adopted imported properties that already match the observed output, or
+	// flipped local toggles (prompt/fast_path/flexible_properties), update
 	// Terraform state and mask without issuing any remote write.
 	if matchesObservedOutput(ctx, plan.Properties, prior.Output) || plan.Properties.Equal(prior.Properties) {
 		updated := resourceModel{
@@ -748,6 +833,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 			FlexibleProperties: plan.FlexibleProperties,
 		}
 		resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
+		setCanonicalIdentity(ctx, resp.Identity, updated, &resp.Diagnostics)
 		resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
 		return
 	}
@@ -761,6 +847,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		fastUpdated, fallbackErr, handled = r.tryFastPathUpdate(ctx, &prior, &plan, mask)
 		if handled {
 			resp.Diagnostics.Append(resp.State.Set(ctx, &fastUpdated)...)
+			setCanonicalIdentity(ctx, resp.Identity, fastUpdated, &resp.Diagnostics)
 			resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
 			return
 		}
@@ -794,6 +881,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		FlexibleProperties: plan.FlexibleProperties,
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
+	setCanonicalIdentity(ctx, resp.Identity, updated, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
 
 	if !managed.Equal(plan.Properties) {
@@ -808,6 +896,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 			agentResp = recResp
 			managed = reconciled.Properties
 			resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
+			setCanonicalIdentity(ctx, resp.Identity, updated, &resp.Diagnostics)
 			resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
 		} else if resp.Diagnostics.HasError() {
 			return
@@ -1031,6 +1120,288 @@ func (r *aiResource) invokeRPC(
 	if err := agent.Invoke(ctx, agentCfg, env, out); err != nil {
 		diags.AddError(method+" failed", err.Error())
 	}
+}
+
+func (r *aiResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	if r.cfg == nil {
+		resp.Diagnostics.AddError("Provider not configured", "The ai provider has not been configured.")
+		return
+	}
+
+	var (
+		importReq        = protocol.ImportResourceStateRequest{TypeName: resourceTypeName}
+		expectedID       string
+		expectedKind     string
+		expectedParentID string
+		fallbackErr      string
+		fpEnabled        = r.cfg.fastPathEnabled(types.BoolNull())
+	)
+
+	if req.ID != "" {
+		id := strings.TrimSpace(req.ID)
+		if id == "" {
+			resp.Diagnostics.AddError("Invalid import ID", "Import ID must be non-empty.")
+			return
+		}
+		importReq.ID = id
+		expectedID = id
+	} else {
+		if req.Identity == nil || req.Identity.Raw.IsFullyNull() {
+			resp.Diagnostics.AddError("Missing import identifier", "Provide either an import id string or a non-empty identity block.")
+			return
+		}
+		var identModel resourceIdentityModel
+		resp.Diagnostics.Append(req.Identity.Get(ctx, &identModel)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		protoIdent, err := parseImportIdentity(ctx, identModel)
+		if err != nil {
+			resp.Diagnostics.AddError("Invalid import identity", err.Error())
+			return
+		}
+		importReq.Identity = protoIdent
+		expectedID = protoIdent.ID
+		expectedKind = protoIdent.Kind
+		expectedParentID = protoIdent.ParentID
+
+		// When importing by a deterministic canonical identity (id + kind, no
+		// extra attribute filters), try reusing the cached read_command first.
+		if fpEnabled && protoIdent.ID != "" && protoIdent.Kind != "" && len(protoIdent.Attributes) == 0 {
+			var imported resourceModel
+			var handled bool
+			imported, fallbackErr, handled = r.tryFastPathImport(ctx, protoIdent.ID, protoIdent.Kind, protoIdent.ParentID)
+			if handled {
+				resp.Diagnostics.Append(resp.State.Set(ctx, &imported)...)
+				setCanonicalIdentity(ctx, resp.Identity, imported, &resp.Diagnostics)
+				resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateImportedKey, []byte("1"))...)
+				return
+			}
+		}
+	}
+
+	var agentResp protocol.ImportResourceStateResponse
+	r.invokeRPC(
+		ctx,
+		protocol.MethodImportResourceState,
+		importReq,
+		nil,
+		expectedKind,
+		"",
+		fpEnabled,
+		false,
+		fallbackErr,
+		"",
+		&agentResp,
+		&resp.Diagnostics,
+	)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	protocol.AppendDiagnostics(&resp.Diagnostics, agentResp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if protocol.IsExplicitNull(agentResp.NewState) {
+		resp.Diagnostics.AddError(
+			"Resource not found for import",
+			"No matching remote object was found for the provided import identifier or identity.",
+		)
+		return
+	}
+
+	rs, err := parseImportResourceState(agentResp.NewState, expectedID, expectedKind, expectedParentID)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid ImportResourceState response", err.Error())
+		return
+	}
+
+	fullOutput, err := dynamic.FromJSONImplied(rs.Output)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid ImportResourceState output", err.Error())
+		return
+	}
+
+	parentID := types.StringNull()
+	if strings.TrimSpace(rs.ParentID) != "" {
+		parentID = types.StringValue(rs.ParentID)
+	}
+
+	imported := resourceModel{
+		ID:                 types.StringValue(rs.ID),
+		ParentID:           parentID,
+		Kind:               types.StringValue(rs.Kind),
+		Properties:         types.DynamicNull(),
+		Output:             fullOutput,
+		Prompt:             types.StringNull(),
+		FastPath:           types.BoolNull(),
+		FlexibleProperties: types.BoolNull(),
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &imported)...)
+	setCanonicalIdentity(ctx, resp.Identity, imported, &resp.Diagnostics)
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateImportedKey, []byte("1"))...)
+	if fpEnabled {
+		r.cacheFastPath(ctx, rs.Kind, "", agentResp.FastPath, nil)
+	}
+}
+
+func (r *aiResource) tryFastPathImport(ctx context.Context, id, kind, parentID string) (imported resourceModel, fallbackErr string, handled bool) {
+	if r.cfg == nil || !r.cfg.fastPathEnabled(types.BoolNull()) {
+		return resourceModel{}, "", false
+	}
+	pctx, err := r.cfg.buildPromptContext()
+	if err != nil {
+		return resourceModel{}, "", false
+	}
+	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind, ""))
+	if !ok || len(entry.ReadCommand) == 0 {
+		return resourceModel{}, "", false
+	}
+	joined := strings.Join(entry.ReadCommand[1:], " ")
+	if strings.Contains(joined, "{{properties.") || strings.Contains(joined, "{{output.") {
+		return resourceModel{}, "", false
+	}
+
+	start := time.Now()
+	vars := fastPathVars{
+		ID:       id,
+		ParentID: parentID,
+		Kind:     kind,
+		Settings: pctx.Settings,
+	}
+	outputJSON, err := runFastPathRead(ctx, entry.ReadCommand, vars)
+	if err != nil {
+		tflog.Debug(ctx, "Fast-path ImportResourceState fallback to agent", map[string]any{
+			"kind":        kind,
+			"command":     entry.ReadCommand,
+			"duration_ms": time.Since(start).Milliseconds(),
+			"reason":      err.Error(),
+		})
+		return resourceModel{}, fmt.Sprintf("cached read_command %v failed: %s", entry.ReadCommand, err.Error()), false
+	}
+
+	fullOutput, err := dynamic.FromJSONImplied(outputJSON)
+	if err != nil {
+		return resourceModel{}, fmt.Sprintf("cached read_command output decode failed: %s", err.Error()), false
+	}
+
+	pid := types.StringNull()
+	if strings.TrimSpace(parentID) != "" {
+		pid = types.StringValue(parentID)
+	}
+	tflog.Debug(ctx, "Fast-path ImportResourceState succeeded", map[string]any{
+		"kind":        kind,
+		"command":     entry.ReadCommand,
+		"duration_ms": time.Since(start).Milliseconds(),
+	})
+	return resourceModel{
+		ID:                 types.StringValue(id),
+		ParentID:           pid,
+		Kind:               types.StringValue(kind),
+		Properties:         types.DynamicNull(),
+		Output:             fullOutput,
+		Prompt:             types.StringNull(),
+		FastPath:           types.BoolNull(),
+		FlexibleProperties: types.BoolNull(),
+	}, "", true
+}
+
+func parseImportIdentity(ctx context.Context, model resourceIdentityModel) (*protocol.ResourceIdentity, error) {
+	if model.ID.IsUnknown() || model.Kind.IsUnknown() || model.ParentID.IsUnknown() || model.Attributes.IsUnknown() {
+		return nil, errors.New("identity attributes must be known during import")
+	}
+
+	out := &protocol.ResourceIdentity{
+		ID:       strings.TrimSpace(model.ID.ValueString()),
+		Kind:     strings.TrimSpace(model.Kind.ValueString()),
+		ParentID: strings.TrimSpace(model.ParentID.ValueString()),
+	}
+
+	if !model.Attributes.IsNull() {
+		var elems []types.String
+		diags := model.Attributes.ElementsAs(ctx, &elems, false)
+		if diags.HasError() {
+			return nil, errors.New("identity.attributes must be a list of strings")
+		}
+		if len(elems) > 0 {
+			out.Attributes = make(map[string]string, len(elems))
+			for i, elem := range elems {
+				if elem.IsNull() || elem.IsUnknown() {
+					return nil, fmt.Errorf("identity.attributes[%d] must be a known, non-null \"key=value\" string", i)
+				}
+				raw := elem.ValueString()
+				k, v, ok := strings.Cut(raw, "=")
+				k = strings.TrimSpace(k)
+				if !ok || k == "" {
+					return nil, fmt.Errorf("identity.attributes[%d] (%q) must use \"key=value\" format with a non-empty key", i, raw)
+				}
+				if _, dup := out.Attributes[k]; dup {
+					return nil, fmt.Errorf("identity.attributes contains duplicate key %q (ambiguous)", k)
+				}
+				out.Attributes[k] = v
+			}
+		}
+	}
+
+	// Reject conflicting values between top-level identity fields and attributes.
+	if out.ID != "" {
+		if av, ok := out.Attributes["id"]; ok && av != out.ID {
+			return nil, fmt.Errorf("conflicting identity id (%q) and attributes[\"id\"] (%q)", out.ID, av)
+		}
+	}
+	if out.Kind != "" {
+		if av, ok := out.Attributes["kind"]; ok && av != out.Kind {
+			return nil, fmt.Errorf("conflicting identity kind (%q) and attributes[\"kind\"] (%q)", out.Kind, av)
+		}
+	}
+	if out.ParentID != "" {
+		if av, ok := out.Attributes["parent_id"]; ok && av != out.ParentID {
+			return nil, fmt.Errorf("conflicting identity parent_id (%q) and attributes[\"parent_id\"] (%q)", out.ParentID, av)
+		}
+	}
+
+	if out.ID == "" && out.Kind == "" && out.ParentID == "" && len(out.Attributes) == 0 {
+		return nil, errors.New("identity must specify at least one of id, kind, parent_id, or attributes")
+	}
+	return out, nil
+}
+
+func parseImportResourceState(raw json.RawMessage, expectedID, expectedKind, expectedParentID string) (protocol.ResourceState, error) {
+	if !protocol.IsJSONObject(raw) {
+		return protocol.ResourceState{}, errors.New("new_state must be a JSON object with id, kind, and output")
+	}
+
+	var rs protocol.ResourceState
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&rs); err != nil {
+		return protocol.ResourceState{}, fmt.Errorf("decode new_state: %w", err)
+	}
+	if strings.TrimSpace(rs.ID) == "" {
+		return protocol.ResourceState{}, errors.New("new_state.id must be non-empty")
+	}
+	if expectedID != "" && rs.ID != expectedID {
+		return protocol.ResourceState{}, fmt.Errorf("new_state.id %q does not match expected id %q", rs.ID, expectedID)
+	}
+	if strings.TrimSpace(rs.Kind) == "" {
+		return protocol.ResourceState{}, errors.New("new_state.kind must be non-empty")
+	}
+	if expectedKind != "" && rs.Kind != expectedKind {
+		return protocol.ResourceState{}, fmt.Errorf("new_state.kind %q does not match expected kind %q", rs.Kind, expectedKind)
+	}
+	if expectedParentID != "" {
+		if rs.ParentID != "" && rs.ParentID != expectedParentID {
+			return protocol.ResourceState{}, fmt.Errorf("new_state.parent_id %q does not match expected parent_id %q", rs.ParentID, expectedParentID)
+		}
+		if rs.ParentID == "" {
+			rs.ParentID = expectedParentID
+		}
+	}
+	if !protocol.IsJSONObject(rs.Output) {
+		return protocol.ResourceState{}, errors.New("new_state.output must be a JSON object")
+	}
+	return rs, nil
 }
 
 func parseResourceState(raw json.RawMessage, expectedKind, expectedParentID, expectedID string, requireProperties bool) (protocol.ResourceState, error) {

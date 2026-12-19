@@ -79,6 +79,25 @@ func TestBuildPromptFastPathToggle(t *testing.T) {
 	if !strings.Contains(string(flexPrompt), "Flexible properties mode") {
 		t.Fatalf("expected flexible properties included when FlexibleProperties=true, got:\n%s", flexPrompt)
 	}
+
+	importPrompt, err := BuildPrompt(protocol.Envelope{
+		ProtocolVersion: protocol.ProtocolVersion,
+		Method:          protocol.MethodImportResourceState,
+		Request: protocol.ImportResourceStateRequest{
+			TypeName: "ai_resource",
+			ID:       "/subscriptions/sub-1/resourceGroups/rg-1",
+		},
+		EnableFastPath: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(importPrompt), "RPC: ImportResourceState") || !strings.Contains(string(importPrompt), "ambiguous") {
+		t.Fatalf("expected ImportResourceState ambiguity instructions, got:\n%s", importPrompt)
+	}
+	if !strings.Contains(string(importPrompt), "read_command") {
+		t.Fatalf("expected fast_path read_command instruction for ImportResourceState, got:\n%s", importPrompt)
+	}
 }
 
 func TestExtractJSONObject(t *testing.T) {

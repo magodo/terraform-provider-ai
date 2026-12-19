@@ -109,6 +109,7 @@ Each resource and data source lifecycle hook invokes the agent CLI directly with
 | `PlanResourceChange` | `type_name`, `prior_state`, `proposed_new_state`, `config` | `{"requires_replace": [...], "diagnostics": [...]}` |
 | `ReadResource` | `type_name`, `current_state` | `{"new_state": {"id", "kind", "output"} \| null, "diagnostics": [...]}` |
 | `ApplyResourceChange` | `type_name`, `prior_state`, `planned_state`, `config` | `{"new_state": {"id", "kind", "output"} \| null, "diagnostics": [...]}` |
+| `ImportResourceState` | `type_name`, `id` or `identity` | `{"new_state": {"id", "kind", "parent_id"?, "output"}, "diagnostics": [...]}` |
 | `ReadDataSource` | `type_name`, `config` | `{"state": {"id"*, "kind", "output"}, "diagnostics": [...]}` (*`id` required for `ai_resource`, omitted for `ai_resources`) |
 
 - Structural checks run locally in `ValidateConfig`; semantic validation and replacement planning run in `PlanResourceChange`.
@@ -116,6 +117,33 @@ Each resource and data source lifecycle hook invokes the agent CLI directly with
 - Unknown Terraform values are encoded as `null` in the request JSON and listed explicitly in `unknown_paths`.
 - Create, update, and delete all use `ApplyResourceChange` (`prior_state == null` for create, `planned_state == null` for delete, both non-null for in-place update).
 - By default (`flexible_properties = false`), the provider projects managed `properties` strictly from `new_state.output` using a key-only ownership mask stored in resource private state (`jsonset.NullifyObject`). When `flexible_properties = true` is opted in, the agent maps live remote values into `new_state.properties` and the provider still enforces the ownership mask.
+
+## Resource Identity & Import
+
+`ai_resource` implements Terraform Resource Identity (`id`, `kind`, `parent_id`, and `attributes`) and supports two import modes:
+
+1. **Import by deterministic `id` string** (`terraform import` or `import { id = "..." }`):
+   ```hcl
+   import {
+     to = ai_resource.rg
+     id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/ai-example-rg"
+   }
+   ```
+   The `id` string must deterministically identify a single remote object; the agent resolves its `kind`, optional `parent_id`, and live `output` (requiring `new_state.id == id`).
+
+2. **Import by `identity`** (`import { identity = { ... } }`, Terraform 1.12+):
+   ```hcl
+   import {
+     to = ai_resource.subnet
+     identity = {
+       kind       = "Microsoft.Network/virtualNetworks/subnets"
+       attributes = ["name=snet-app", "addressPrefix=10.0.1.0/24"]
+     }
+   }
+   ```
+   All identity fields (`id`, `kind`, `parent_id`, and `attributes` — a `list(string)` of `"key=value"` pairs, since Terraform Core identity schemas allow only primitives and lists of primitives) are optional; together they must uniquely identify a single remote object.
+
+In **both** modes, if 0 objects match, >1 objects match, or the identifier/identity is ambiguous across kinds or scopes, import fails with an error diagnostic. After import, Terraform stores the canonical immutable identity (`id`, `kind`, `parent_id`, `attributes = null`) in state, and adopting configured `properties` that already match live `output` completes in-place with zero remote writes.
 
 ## Try It Locally
 
