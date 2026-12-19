@@ -1,11 +1,16 @@
 package provider
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/magodo/terraform-plugin-framework-helper/dynamic"
 	"github.com/magodo/terraform-provider-ai/internal/protocol"
 )
 
@@ -154,12 +159,103 @@ func TestFastPathTogglePrecedence(t *testing.T) {
 	}
 }
 
+func TestReconcileApplySendsFeedbackAndConverges(t *testing.T) {
+	ctx := t.Context()
+	script := filepath.Join(t.TempDir(), "reconcile-agent")
+	// Assert that reconciliation receives prior_state.id and feedback, then return converged state.
+	body := `#!/usr/bin/env python3
+import json, sys
+raw = sys.stdin.read()
+env = json.loads(raw.split("\nInput:\n", 1)[1])
+assert env["method"] == "ApplyResourceChange"
+assert env["request"]["prior_state"]["id"] == "/routes/auth"
+assert "nextHopType" in env["feedback"]
+print(json.dumps({
+    "new_state": {
+        "id": "/routes/auth",
+        "kind": "demo/route",
+        "output": {"name": "auth", "nextHopType": "VirtualAppliance"}
+    },
+    "diagnostics": []
+}))
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	agentObj := types.ObjectValueMust(
+		map[string]attr.Type{
+			"path": types.StringType,
+			"args": types.ListType{ElemType: types.StringType},
+		},
+		map[string]attr.Value{
+			"path": types.StringValue(script),
+			"args": types.ListNull(types.StringType),
+		},
+	)
+	r := &aiResource{
+		cfg: &providerConfig{
+			model: providerModel{
+				Agent:    agentObj,
+				Settings: types.DynamicNull(),
+				Prompt:   types.StringNull(),
+			},
+		},
+	}
+
+	desiredProps, err := dynamic.FromJSONImplied([]byte(`{"name":"auth","nextHopType":"VirtualAppliance"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mask, err := buildManagedMask(desiredProps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := resourceModel{
+		Kind:       types.StringValue("demo/route"),
+		Properties: desiredProps,
+	}
+
+	schemaType := aiResourceSchema().Type().TerraformType(ctx)
+	propsVal, err := desiredProps.ToTerraformValue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obsRaw := tftypes.NewValue(schemaType, map[string]tftypes.Value{
+		"id":         tftypes.NewValue(tftypes.String, "/routes/auth"),
+		"parent_id":  tftypes.NewValue(tftypes.String, nil),
+		"kind":       tftypes.NewValue(tftypes.String, "demo/route"),
+		"properties": propsVal,
+		"output":     tftypes.NewValue(tftypes.DynamicPseudoType, nil),
+		"prompt":     tftypes.NewValue(tftypes.String, nil),
+		"fast_path":  tftypes.NewValue(tftypes.Bool, nil),
+	})
+
+	var diags diag.Diagnostics
+	reconciled, _, ok := r.reconcileApply(ctx, obsRaw, obsRaw, obsRaw, &plan, "/routes/auth", mask, false, `properties.nextHopType: planned="VirtualAppliance", observed=null`, &diags)
+	if !ok || diags.HasError() {
+		t.Fatalf("expected reconciliation to succeed, ok=%v diags=%v", ok, diags)
+	}
+	if !reconciled.Properties.Equal(desiredProps) {
+		t.Fatalf("expected reconciled properties to equal planned properties")
+	}
+}
+
 func TestInvokeRPCWithoutConfiguredProvider(t *testing.T) {
 	r := &aiResource{}
 	var diags diag.Diagnostics
 	var out protocol.ReadResourceResponse
-	r.invokeRPC(t.Context(), protocol.MethodReadResource, protocol.ReadResourceRequest{}, nil, "demo/doc", "", false, "", &out, &diags)
+	r.invokeRPC(t.Context(), protocol.MethodReadResource, protocol.ReadResourceRequest{}, nil, "demo/doc", "", false, "", "", &out, &diags)
 	if !diags.HasError() {
 		t.Fatal("expected error diagnostic when provider is not configured")
+	}
+}
+
+func TestDescribePropertyMismatch(t *testing.T) {
+	planned, _ := dynamic.FromJSONImplied([]byte(`{"name":"auth","nextHopType":"VirtualAppliance"}`))
+	observed, _ := dynamic.FromJSONImplied([]byte(`{"name":"auth","nextHopType":null}`))
+	got := describePropertyMismatch(planned, observed)
+	if !strings.Contains(got, `properties.nextHopType: planned="VirtualAppliance", observed=null`) {
+		t.Fatalf("unexpected mismatch description: %s", got)
 	}
 }

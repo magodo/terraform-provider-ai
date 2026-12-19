@@ -84,6 +84,7 @@ type Envelope struct {
 	Method          string              `json:"method"`
 	ProviderContext ProviderContext     `json:"provider_context"`
 	FastPathContext *FastPathContext    `json:"fast_path_context,omitempty"`
+	Feedback        string              `json:"feedback,omitempty"`
 	Request         any                 `json:"request"`
 	UnknownPaths    map[string][]string `json:"unknown_paths,omitempty"`
 

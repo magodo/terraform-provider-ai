@@ -204,6 +204,7 @@ func (r *aiResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 		plan.Prompt.ValueString(),
 		fpEnabled,
 		"",
+		"",
 		&agentResp,
 		&resp.Diagnostics,
 	)
@@ -297,6 +298,7 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		state.Prompt.ValueString(),
 		fpEnabled,
 		fallbackErr,
+		"",
 		&agentResp,
 		&resp.Diagnostics,
 	)
@@ -621,7 +623,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		}
 	}
 
-	agentResp, ok := r.invokeApply(ctx, tftypes.Value{}, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, fallbackErr, &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, tftypes.Value{}, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, fallbackErr, "", &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -664,9 +666,27 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
 
 	if !managed.Equal(plan.Properties) {
+		mismatch := describePropertyMismatch(plan.Properties, managed)
+		tflog.Debug(ctx, "Create did not converge; running one reconciliation attempt", map[string]any{
+			"kind":     plan.Kind.ValueString(),
+			"id":       rs.ID,
+			"mismatch": mismatch,
+		})
+		if reconciled, recResp, ok := r.reconcileApply(ctx, resp.State.Raw, req.Plan.Raw, req.Config.Raw, &plan, rs.ID, mask, fpEnabled, mismatch, &resp.Diagnostics); ok {
+			newState = reconciled
+			agentResp = recResp
+			managed = reconciled.Properties
+			resp.Diagnostics.Append(resp.State.Set(ctx, &newState)...)
+			resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
+		} else if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+
+	if !managed.Equal(plan.Properties) {
 		resp.Diagnostics.AddError(
 			"Target did not converge",
-			"Observed managed properties after create differ from the approved plan. Inspect the remote resource before retrying.",
+			fmt.Sprintf("Observed managed properties after create still differ from the approved plan after reconciliation (%s). Inspect the remote resource before retrying.", describePropertyMismatch(plan.Properties, managed)),
 		)
 		return
 	}
@@ -727,7 +747,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		}
 	}
 
-	agentResp, ok := r.invokeApply(ctx, req.State.Raw, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, fallbackErr, &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, req.State.Raw, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, fallbackErr, "", &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -757,9 +777,27 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
 
 	if !managed.Equal(plan.Properties) {
+		mismatch := describePropertyMismatch(plan.Properties, managed)
+		tflog.Debug(ctx, "Update did not converge; running one reconciliation attempt", map[string]any{
+			"kind":     plan.Kind.ValueString(),
+			"id":       rs.ID,
+			"mismatch": mismatch,
+		})
+		if reconciled, recResp, ok := r.reconcileApply(ctx, resp.State.Raw, req.Plan.Raw, req.Config.Raw, &plan, rs.ID, mask, fpEnabled, mismatch, &resp.Diagnostics); ok {
+			updated = reconciled
+			agentResp = recResp
+			managed = reconciled.Properties
+			resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
+			resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
+		} else if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+
+	if !managed.Equal(plan.Properties) {
 		resp.Diagnostics.AddError(
 			"Target did not converge",
-			"Observed managed properties after update differ from the approved plan. Inspect the remote resource before retrying.",
+			fmt.Sprintf("Observed managed properties after update still differ from the approved plan after reconciliation (%s). Inspect the remote resource before retrying.", describePropertyMismatch(plan.Properties, managed)),
 		)
 		return
 	}
@@ -768,6 +806,50 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		propsJSON, _ := dynamic.ToJSON(plan.Properties)
 		r.cacheFastPath(ctx, plan.Kind.ValueString(), plan.Prompt.ValueString(), agentResp.FastPath, propsJSON)
 	}
+}
+
+func (r *aiResource) reconcileApply(
+	ctx context.Context,
+	observedStateRaw, plannedRaw, configRaw tftypes.Value,
+	plan *resourceModel,
+	existingID string,
+	mask json.RawMessage,
+	fpEnabled bool,
+	mismatch string,
+	diags *diag.Diagnostics,
+) (resourceModel, protocol.ApplyResourceChangeResponse, bool) {
+	feedback := fmt.Sprintf(
+		"The previous apply for resource id %q did not converge to planned_state.properties (%s). "+
+			"Inspect the live remote resource, wait for any asynchronous propagation to settle, reconcile any mismatched managed fields in place (do not recreate), and return the fresh verified state.",
+		existingID, mismatch,
+	)
+
+	recResp, ok := r.invokeApply(ctx, observedStateRaw, plannedRaw, configRaw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, "", feedback, diags)
+	if !ok {
+		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false
+	}
+
+	rs, err := parseResourceState(recResp.NewState, plan.Kind.ValueString(), plan.ParentID.ValueString(), existingID)
+	if err != nil {
+		diags.AddError("Invalid reconciliation response", err.Error())
+		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false
+	}
+
+	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, rs.Output)
+	if err != nil {
+		diags.AddError("Invalid reconciliation output", err.Error())
+		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false
+	}
+
+	return resourceModel{
+		ID:         types.StringValue(rs.ID),
+		ParentID:   plan.ParentID,
+		Kind:       plan.Kind,
+		Properties: managed,
+		Output:     fullOutput,
+		Prompt:     plan.Prompt,
+		FastPath:   plan.FastPath,
+	}, recResp, true
 }
 
 func (r *aiResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -792,7 +874,7 @@ func (r *aiResource) Delete(ctx context.Context, req resource.DeleteRequest, res
 		}
 	}
 
-	agentResp, ok := r.invokeApply(ctx, req.State.Raw, tftypes.Value{}, tftypes.Value{}, state.Kind.ValueString(), state.Prompt.ValueString(), fpEnabled, fallbackErr, &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, req.State.Raw, tftypes.Value{}, tftypes.Value{}, state.Kind.ValueString(), state.Prompt.ValueString(), fpEnabled, fallbackErr, "", &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -815,7 +897,7 @@ func (r *aiResource) invokeApply(
 	priorRaw, plannedRaw, configRaw tftypes.Value,
 	kind, prompt string,
 	fpEnabled bool,
-	fallbackErr string,
+	fallbackErr, feedback string,
 	diags *diag.Diagnostics,
 ) (protocol.ApplyResourceChangeResponse, bool) {
 	schemaType := aiResourceSchema().Type()
@@ -855,6 +937,7 @@ func (r *aiResource) invokeApply(
 		prompt,
 		fpEnabled,
 		fallbackErr,
+		feedback,
 		&agentResp,
 		diags,
 	)
@@ -872,7 +955,7 @@ func (r *aiResource) invokeRPC(
 	unknownPaths map[string][]string,
 	kind, prompt string,
 	fpEnabled bool,
-	fallbackErr string,
+	fallbackErr, feedback string,
 	out any,
 	diags *diag.Diagnostics,
 ) {
@@ -909,6 +992,7 @@ func (r *aiResource) invokeRPC(
 		Method:          method,
 		ProviderContext: pctx,
 		FastPathContext: fpCtx,
+		Feedback:        feedback,
 		Request:         request,
 		UnknownPaths:    unknownPaths,
 		EnableFastPath:  fpEnabled,

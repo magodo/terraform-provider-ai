@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -183,4 +184,76 @@ func matchesObservedOutput(ctx context.Context, desiredProps, priorOutput types.
 		return false
 	}
 	return decoded.Equal(desiredProps)
+}
+
+// describePropertyMismatch summarizes field-level differences between planned
+// and observed managed properties so reconciliation retries and diagnostics
+// identify the exact diverging fields.
+func describePropertyMismatch(planned, observed types.Dynamic) string {
+	planJSON, _ := dynamic.ToJSON(planned)
+	obsJSON, _ := dynamic.ToJSON(observed)
+	diffs := diffJSONFields("properties", planJSON, obsJSON)
+	if len(diffs) == 0 {
+		return fmt.Sprintf("planned=%s, observed=%s", string(planJSON), string(obsJSON))
+	}
+	return strings.Join(diffs, "; ")
+}
+
+func diffJSONFields(prefix string, planJSON, obsJSON []byte) []string {
+	var pv, ov any
+	pdec := json.NewDecoder(strings.NewReader(string(planJSON)))
+	pdec.UseNumber()
+	odec := json.NewDecoder(strings.NewReader(string(obsJSON)))
+	odec.UseNumber()
+	if pdec.Decode(&pv) != nil || odec.Decode(&ov) != nil {
+		return nil
+	}
+	var diffs []string
+	collectJSONDiffs(prefix, pv, ov, &diffs)
+	return diffs
+}
+
+func collectJSONDiffs(path string, planned, observed any, out *[]string) {
+	pMap, pIsMap := planned.(map[string]any)
+	oMap, oIsMap := observed.(map[string]any)
+	if pIsMap && oIsMap {
+		seen := make(map[string]struct{}, len(pMap))
+		keys := make([]string, 0, len(pMap))
+		for k := range pMap {
+			keys = append(keys, k)
+			seen[k] = struct{}{}
+		}
+		for k := range oMap {
+			if _, ok := seen[k]; !ok {
+				keys = append(keys, k)
+			}
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			pVal, pOK := pMap[k]
+			oVal, oOK := oMap[k]
+			child := path + "." + k
+			switch {
+			case pOK && !oOK:
+				*out = append(*out, fmt.Sprintf("%s: planned=%s, observed=<missing>", child, marshalCompact(pVal)))
+			case !pOK && oOK:
+				*out = append(*out, fmt.Sprintf("%s: planned=<absent>, observed=%s", child, marshalCompact(oVal)))
+			default:
+				collectJSONDiffs(child, pVal, oVal, out)
+			}
+		}
+		return
+	}
+
+	if !reflect.DeepEqual(planned, observed) {
+		*out = append(*out, fmt.Sprintf("%s: planned=%s, observed=%s", path, marshalCompact(planned), marshalCompact(observed)))
+	}
+}
+
+func marshalCompact(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%v", v)
+	}
+	return string(b)
 }
