@@ -6,11 +6,7 @@ An AI-driven Terraform provider built on `terraform-plugin-framework` (Protocol 
 
 ## Documentation
 
-- [Provider (`ai`)](docs/index.md)
-- [Resource (`ai_resource`)](docs/resources/resource.md) — strict & flexible properties, ownership mask, Resource Identity, and import by `id` or `identity`
-- [Data Source (`ai_resource`)](docs/data-sources/resource.md) — singular object lookup
-- [Data Source (`ai_resources`)](docs/data-sources/resources.md) — plural collection query
-- [Action (`ai_action`)](docs/actions/action.md) — imperative actions (Terraform 1.14+)
+See the [Terraform Registry documentation](https://registry.terraform.io/providers/magodo/ai/latest).
 
 ## Examples
 
