@@ -49,9 +49,9 @@ func (p *aiProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *p
 				Optional:    true,
 				Description: "Arbitrary provider context (platform, scope, auth, conventions, etc.) passed in the prompt to every resource operation.",
 			},
-			"instructions": schema.StringAttribute{
+			"prompt": schema.StringAttribute{
 				Optional:    true,
-				Description: "Optional additional prompt instructions applied to every resource managed by this provider.",
+				Description: "Optional additional prompt applied to every resource and data source managed by this provider.",
 			},
 			"fast_path": schema.BoolAttribute{
 				Optional:    true,
@@ -91,10 +91,10 @@ func (p *aiProvider) Resources(_ context.Context) []func() resource.Resource {
 }
 
 type providerModel struct {
-	Agent        types.Object  `tfsdk:"agent"`
-	Settings     types.Dynamic `tfsdk:"settings"`
-	Instructions types.String  `tfsdk:"instructions"`
-	FastPath     types.Bool    `tfsdk:"fast_path"`
+	Agent    types.Object  `tfsdk:"agent"`
+	Settings types.Dynamic `tfsdk:"settings"`
+	Prompt   types.String  `tfsdk:"prompt"`
+	FastPath types.Bool    `tfsdk:"fast_path"`
 }
 
 type agentModel struct {
@@ -165,7 +165,7 @@ func (c *providerConfig) contextKnown() bool {
 	if !dynamic.IsFullyKnown(c.model.Settings) {
 		return false
 	}
-	if c.model.Instructions.IsUnknown() || c.model.FastPath.IsUnknown() {
+	if c.model.Prompt.IsUnknown() || c.model.FastPath.IsUnknown() {
 		return false
 	}
 	return true
@@ -221,7 +221,7 @@ func (c *providerConfig) buildPromptContext() (protocol.ProviderContext, error) 
 	}
 
 	return protocol.ProviderContext{
-		Settings:     settingsJSON,
-		Instructions: c.model.Instructions.ValueString(),
+		Settings: settingsJSON,
+		Prompt:   c.model.Prompt.ValueString(),
 	}, nil
 }

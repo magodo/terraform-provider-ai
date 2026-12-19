@@ -27,9 +27,9 @@ func TestUnknownSettingsBlocksContext(t *testing.T) {
 
 	cfg := &providerConfig{
 		model: providerModel{
-			Agent:        agentObj,
-			Settings:     unknownSettings,
-			Instructions: types.StringNull(),
+			Agent:    agentObj,
+			Settings: unknownSettings,
+			Prompt:   types.StringNull(),
 		},
 	}
 
@@ -158,7 +158,7 @@ func TestInvokeRPCWithoutConfiguredProvider(t *testing.T) {
 	r := &aiResource{}
 	var diags diag.Diagnostics
 	var out protocol.ReadResourceResponse
-	r.invokeRPC(t.Context(), protocol.MethodReadResource, protocol.ReadResourceRequest{}, nil, "demo/doc", false, "", &out, &diags)
+	r.invokeRPC(t.Context(), protocol.MethodReadResource, protocol.ReadResourceRequest{}, nil, "demo/doc", "", false, "", &out, &diags)
 	if !diags.HasError() {
 		t.Fatal("expected error diagnostic when provider is not configured")
 	}

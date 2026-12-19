@@ -161,10 +161,10 @@ func TestDataSourceFastPathRead(t *testing.T) {
 	)
 	pcfg := &providerConfig{
 		model: providerModel{
-			Agent:        agentObj,
-			Settings:     settings,
-			Instructions: types.StringNull(),
-			FastPath:     types.BoolValue(true),
+			Agent:    agentObj,
+			Settings: settings,
+			Prompt:   types.StringNull(),
+			FastPath: types.BoolValue(true),
 		},
 	}
 	ds := &aiDataSource{cfg: pcfg}
@@ -241,7 +241,7 @@ func TestDataSourceFastPathRead(t *testing.T) {
 
 	t.Run("reuses managed resource read_command when looking up by id", func(t *testing.T) {
 		r := &aiResource{cfg: pcfg}
-		r.cacheFastPath(ctx, "local/shared", &protocol.FastPath{
+		r.cacheFastPath(ctx, "local/shared", "", &protocol.FastPath{
 			ReadCommand: []string{"cat", "{{id}}"},
 		}, nil)
 
@@ -335,10 +335,10 @@ print(json.dumps([x for x in items if x["name"].startswith(prefix)]))
 	)
 	pcfg := &providerConfig{
 		model: providerModel{
-			Agent:        agentObj,
-			Settings:     settings,
-			Instructions: types.StringNull(),
-			FastPath:     types.BoolValue(true),
+			Agent:    agentObj,
+			Settings: settings,
+			Prompt:   types.StringNull(),
+			FastPath: types.BoolValue(true),
 		},
 	}
 	listDS := &aiDataSources{cfg: pcfg}
@@ -387,6 +387,13 @@ print(json.dumps([x for x in items if x["name"].startswith(prefix)]))
 	}
 	if fb, handled := listDS.tryFastPathRead(ctx, &mExtra); handled || fb != "" {
 		t.Fatalf("expected cache miss on added query key, got handled=%v fb=%q", handled, fb)
+	}
+
+	// Changing prompt invalidates the cached list fast-path without creating a new file.
+	mChangedPrompt := m
+	mChangedPrompt.Prompt = types.StringValue("filter by created_at tag")
+	if fb, handled := listDS.tryFastPathRead(ctx, &mChangedPrompt); handled || fb != "" {
+		t.Fatalf("expected prompt change to invalidate fast-path, got handled=%v fb=%q", handled, fb)
 	}
 
 	// fast_path = false overrides provider fast_path = true.

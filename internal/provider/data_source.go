@@ -42,6 +42,7 @@ type dataSourceModel struct {
 	Kind     types.String  `tfsdk:"kind"`
 	Query    types.Dynamic `tfsdk:"query"`
 	Output   types.Dynamic `tfsdk:"output"`
+	Prompt   types.String  `tfsdk:"prompt"`
 	FastPath types.Bool    `tfsdk:"fast_path"`
 }
 
@@ -69,6 +70,10 @@ func aiDataSourceSchema() schema.Schema {
 			"output": schema.DynamicAttribute{
 				Computed:    true,
 				Description: "Full state-safe remote API representation observed by the agent.",
+			},
+			"prompt": schema.StringAttribute{
+				Optional:    true,
+				Description: "Optional per-data-source prompt passed to the agent in addition to provider prompt.",
 			},
 			"fast_path": schema.BoolAttribute{
 				Optional:    true,
@@ -191,6 +196,7 @@ func dataFastPathScope(cfg *dataSourceModel, queryJSON json.RawMessage) fastPath
 	}
 	return fastPathScope{
 		Kind:         cfg.Kind.ValueString(),
+		Prompt:       strings.TrimSpace(cfg.Prompt.ValueString()),
 		IsDataSource: true,
 		HasID:        hasID,
 		HasParentID:  hasParent,
@@ -216,7 +222,7 @@ func (d *aiDataSource) tryFastPathRead(ctx context.Context, cfg *dataSourceModel
 		// Reuse a managed resource's cached read_command only when looking up
 		// solely by id (no query filters) and the command does not depend on
 		// {{properties.*}} or {{output.*}}.
-		if resEntry, rok := loadFastPathEntry(pctx, resourceFastPathScope(kind)); rok && len(resEntry.ReadCommand) > 0 {
+		if resEntry, rok := loadFastPathEntry(pctx, resourceFastPathScope(kind, cfg.Prompt.ValueString())); rok && len(resEntry.ReadCommand) > 0 {
 			joined := strings.Join(resEntry.ReadCommand[1:], " ")
 			if !strings.Contains(joined, "{{properties.") && !strings.Contains(joined, "{{output.") {
 				entry = resEntry
@@ -347,7 +353,7 @@ func (d *aiDataSource) invokeRPC(
 		queryJSON, _ := dynamic.ToJSON(cfg.Query)
 		cached, hasCached := loadFastPathEntry(pctx, dataFastPathScope(cfg, queryJSON))
 		if !hasCached {
-			cached, hasCached = loadFastPathEntry(pctx, resourceFastPathScope(kind))
+			cached, hasCached = loadFastPathEntry(pctx, resourceFastPathScope(kind, cfg.Prompt.ValueString()))
 		}
 		if hasCached || fallbackErr != "" {
 			fpCtx = &protocol.FastPathContext{

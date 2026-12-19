@@ -127,7 +127,7 @@ func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
 	pctxB := protocol.ProviderContext{Settings: json.RawMessage(`{"subscription_id":"sub-b"}`)}
 
 	// Concurrently merge distinct fields into the same (pctxA, kind) cache entry.
-	scopeDoc := resourceFastPathScope("local/doc")
+	scopeDoc := resourceFastPathScope("local/doc", "use v1")
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(3)
@@ -191,13 +191,33 @@ func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
 		}
 	}
 
-	// Cache miss for different provider context or kind.
+	// Cache miss for different provider context, kind, or prompt.
 	if _, ok := loadFastPathEntry(pctxB, scopeDoc); ok {
 		t.Fatal("expected cache miss for different provider context")
 	}
-	if _, ok := loadFastPathEntry(pctxA, resourceFastPathScope("local/other")); ok {
+	if _, ok := loadFastPathEntry(pctxA, resourceFastPathScope("local/other", "use v1")); ok {
 		t.Fatal("expected cache miss for different kind")
 	}
+	scopeDocV2 := resourceFastPathScope("local/doc", "use v2")
+	if _, ok := loadFastPathEntry(pctxA, scopeDocV2); ok {
+		t.Fatal("expected cache miss when prompt changes")
+	}
+	// Saving under new prompt must overwrite the same resource.json (not create a 2nd file)
+	// and invalidate stale fields from v1.
+	saveFastPathEntry(t.Context(), pctxA, scopeDocV2, &protocol.FastPath{
+		ReadCommand: []string{"cat", "{{id}}"},
+		Notes:       "v2 notes",
+	}, nil)
+	_, _, cachePathV2, _ := fastPathFileLocation(pctxA, scopeDocV2)
+	if cachePathV2 != cachePath {
+		t.Fatalf("expected same cache file path, got %q vs %q", cachePathV2, cachePath)
+	}
+	gotV2, ok := loadFastPathEntry(pctxA, scopeDocV2)
+	if !ok || gotV2.Notes != "v2 notes" || len(gotV2.DeleteCommand) != 0 {
+		t.Fatalf("expected v1 fields invalidated on prompt change, got ok=%v entry=%+v", ok, gotV2)
+	}
+	// Restore v1 entry for the remaining read/delete assertions below.
+	saveFastPathEntry(t.Context(), pctxA, scopeDoc, got, nil)
 
 	// Verify placeholder resolution with parent_id, properties, and settings.
 	resolved, err := resolveFastPathArgs(
@@ -345,10 +365,10 @@ func TestTryFastPathReadAndDelete(t *testing.T) {
 	r := &aiResource{
 		cfg: &providerConfig{
 			model: providerModel{
-				Agent:        agentObj,
-				Settings:     settings,
-				Instructions: types.StringNull(),
-				FastPath:     types.BoolValue(true),
+				Agent:    agentObj,
+				Settings: settings,
+				Prompt:   types.StringNull(),
+				FastPath: types.BoolValue(true),
 			},
 		},
 	}
@@ -374,7 +394,7 @@ func TestTryFastPathReadAndDelete(t *testing.T) {
 	}
 
 	// Cache read + delete commands -> fast-path read projects drifted managed fields + full output.
-	r.cacheFastPath(ctx, "local/doc", &protocol.FastPath{
+	r.cacheFastPath(ctx, "local/doc", "", &protocol.FastPath{
 		ReadCommand:   []string{"cat", "{{id}}"},
 		DeleteCommand: []string{"rm", "{{id}}"},
 	}, nil)
@@ -456,15 +476,15 @@ elif op == "read":
 	r := &aiResource{
 		cfg: &providerConfig{
 			model: providerModel{
-				Agent:        agentObj,
-				Settings:     settings,
-				Instructions: types.StringNull(),
-				FastPath:     types.BoolValue(true),
+				Agent:    agentObj,
+				Settings: settings,
+				Prompt:   types.StringNull(),
+				FastPath: types.BoolValue(true),
 			},
 		},
 	}
 
-	r.cacheFastPath(ctx, "local/item", &protocol.FastPath{
+	r.cacheFastPath(ctx, "local/item", "", &protocol.FastPath{
 		ReadCommand:   []string{helper, "read", "{{id}}"},
 		CreateCommand: []string{helper, "create", "{{settings.store}}/{{properties.name}}.json", "{{properties_json}}"},
 		UpdateCommand: []string{helper, "update", "{{id}}", "{{merged_json}}"},

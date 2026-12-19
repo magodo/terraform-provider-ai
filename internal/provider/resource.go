@@ -49,6 +49,7 @@ type resourceModel struct {
 	Kind       types.String  `tfsdk:"kind"`
 	Properties types.Dynamic `tfsdk:"properties"`
 	Output     types.Dynamic `tfsdk:"output"`
+	Prompt     types.String  `tfsdk:"prompt"`
 	FastPath   types.Bool    `tfsdk:"fast_path"`
 }
 
@@ -84,6 +85,10 @@ func aiResourceSchema() schema.Schema {
 			"output": schema.DynamicAttribute{
 				Computed:    true,
 				Description: "Full state-safe remote API representation observed by the agent.",
+			},
+			"prompt": schema.StringAttribute{
+				Optional:    true,
+				Description: "Optional per-resource prompt passed to the agent in addition to provider prompt.",
 			},
 			"fast_path": schema.BoolAttribute{
 				Optional:    true,
@@ -196,6 +201,7 @@ func (r *aiResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 			"config":             cfgUnknown,
 		}),
 		plan.Kind.ValueString(),
+		plan.Prompt.ValueString(),
 		fpEnabled,
 		"",
 		&agentResp,
@@ -211,7 +217,7 @@ func (r *aiResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 
 	if fpEnabled && !plan.Kind.IsUnknown() && dynamic.IsFullyKnown(plan.Properties) {
 		if propsJSON, err := dynamic.ToJSON(plan.Properties); err == nil {
-			r.cacheFastPath(ctx, plan.Kind.ValueString(), agentResp.FastPath, propsJSON)
+			r.cacheFastPath(ctx, plan.Kind.ValueString(), plan.Prompt.ValueString(), agentResp.FastPath, propsJSON)
 		}
 	}
 
@@ -288,6 +294,7 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		},
 		nonEmptyUnknowns(map[string][]string{"current_state": curUnknown}),
 		state.Kind.ValueString(),
+		state.Prompt.ValueString(),
 		fpEnabled,
 		fallbackErr,
 		&agentResp,
@@ -323,7 +330,7 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
 	if fpEnabled {
-		r.cacheFastPath(ctx, state.Kind.ValueString(), agentResp.FastPath, nil)
+		r.cacheFastPath(ctx, state.Kind.ValueString(), state.Prompt.ValueString(), agentResp.FastPath, nil)
 	}
 }
 
@@ -336,7 +343,7 @@ func (r *aiResource) tryFastPathPlan(ctx context.Context, hasPrior bool, prior, 
 		return false, false
 	}
 	kind := plan.Kind.ValueString()
-	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind))
+	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind, plan.Prompt.ValueString()))
 	if !ok {
 		return false, false
 	}
@@ -372,7 +379,7 @@ func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, 
 		return "", false
 	}
 	kind := state.Kind.ValueString()
-	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind))
+	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind, state.Prompt.ValueString()))
 	if !ok || len(entry.ReadCommand) == 0 {
 		return "", false
 	}
@@ -418,7 +425,7 @@ func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel,
 		return resourceModel{}, "", false
 	}
 	kind := plan.Kind.ValueString()
-	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind))
+	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind, plan.Prompt.ValueString()))
 	if !ok || len(entry.CreateCommand) == 0 {
 		return resourceModel{}, "", false
 	}
@@ -470,6 +477,7 @@ func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel,
 		Kind:       plan.Kind,
 		Properties: managed,
 		Output:     fullOutput,
+		Prompt:     plan.Prompt,
 		FastPath:   plan.FastPath,
 	}, "", true
 }
@@ -483,7 +491,7 @@ func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourc
 		return resourceModel{}, "", false
 	}
 	kind := plan.Kind.ValueString()
-	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind))
+	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind, plan.Prompt.ValueString()))
 	if !ok || len(entry.UpdateCommand) == 0 {
 		return resourceModel{}, "", false
 	}
@@ -537,6 +545,7 @@ func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourc
 		Kind:       plan.Kind,
 		Properties: managed,
 		Output:     fullOutput,
+		Prompt:     plan.Prompt,
 		FastPath:   plan.FastPath,
 	}, "", true
 }
@@ -550,7 +559,7 @@ func (r *aiResource) tryFastPathDelete(ctx context.Context, state *resourceModel
 		return "", false
 	}
 	kind := state.Kind.ValueString()
-	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind))
+	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind, state.Prompt.ValueString()))
 	if !ok || len(entry.DeleteCommand) == 0 {
 		return "", false
 	}
@@ -575,7 +584,7 @@ func (r *aiResource) tryFastPathDelete(ctx context.Context, state *resourceModel
 	return "", true
 }
 
-func (r *aiResource) cacheFastPath(ctx context.Context, kind string, fp *protocol.FastPath, validatedPropsJSON json.RawMessage) {
+func (r *aiResource) cacheFastPath(ctx context.Context, kind, prompt string, fp *protocol.FastPath, validatedPropsJSON json.RawMessage) {
 	if r.cfg == nil || fp == nil {
 		return
 	}
@@ -583,7 +592,7 @@ func (r *aiResource) cacheFastPath(ctx context.Context, kind string, fp *protoco
 	if err != nil {
 		return
 	}
-	saveFastPathEntry(ctx, pctx, resourceFastPathScope(kind), fp, validatedPropsJSON)
+	saveFastPathEntry(ctx, pctx, resourceFastPathScope(kind, prompt), fp, validatedPropsJSON)
 }
 
 func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -612,7 +621,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		}
 	}
 
-	agentResp, ok := r.invokeApply(ctx, tftypes.Value{}, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), fpEnabled, fallbackErr, &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, tftypes.Value{}, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, fallbackErr, &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -633,6 +642,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 			Kind:       plan.Kind,
 			Properties: plan.Properties,
 			Output:     types.DynamicNull(),
+			Prompt:     plan.Prompt,
 			FastPath:   plan.FastPath,
 		}
 		resp.Diagnostics.Append(resp.State.Set(ctx, &partial)...)
@@ -647,6 +657,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		Kind:       plan.Kind,
 		Properties: managed,
 		Output:     fullOutput,
+		Prompt:     plan.Prompt,
 		FastPath:   plan.FastPath,
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &newState)...)
@@ -662,7 +673,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 
 	if fpEnabled {
 		propsJSON, _ := dynamic.ToJSON(plan.Properties)
-		r.cacheFastPath(ctx, plan.Kind.ValueString(), agentResp.FastPath, propsJSON)
+		r.cacheFastPath(ctx, plan.Kind.ValueString(), plan.Prompt.ValueString(), agentResp.FastPath, propsJSON)
 	}
 }
 
@@ -695,6 +706,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 			Kind:       plan.Kind,
 			Properties: plan.Properties,
 			Output:     prior.Output,
+			Prompt:     plan.Prompt,
 			FastPath:   plan.FastPath,
 		}
 		resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
@@ -715,7 +727,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		}
 	}
 
-	agentResp, ok := r.invokeApply(ctx, req.State.Raw, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), fpEnabled, fallbackErr, &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, req.State.Raw, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, fallbackErr, &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -738,6 +750,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		Kind:       plan.Kind,
 		Properties: managed,
 		Output:     fullOutput,
+		Prompt:     plan.Prompt,
 		FastPath:   plan.FastPath,
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
@@ -753,7 +766,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 
 	if fpEnabled {
 		propsJSON, _ := dynamic.ToJSON(plan.Properties)
-		r.cacheFastPath(ctx, plan.Kind.ValueString(), agentResp.FastPath, propsJSON)
+		r.cacheFastPath(ctx, plan.Kind.ValueString(), plan.Prompt.ValueString(), agentResp.FastPath, propsJSON)
 	}
 }
 
@@ -779,7 +792,7 @@ func (r *aiResource) Delete(ctx context.Context, req resource.DeleteRequest, res
 		}
 	}
 
-	agentResp, ok := r.invokeApply(ctx, req.State.Raw, tftypes.Value{}, tftypes.Value{}, state.Kind.ValueString(), fpEnabled, fallbackErr, &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, req.State.Raw, tftypes.Value{}, tftypes.Value{}, state.Kind.ValueString(), state.Prompt.ValueString(), fpEnabled, fallbackErr, &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -793,14 +806,14 @@ func (r *aiResource) Delete(ctx context.Context, req resource.DeleteRequest, res
 	}
 
 	if fpEnabled {
-		r.cacheFastPath(ctx, state.Kind.ValueString(), agentResp.FastPath, nil)
+		r.cacheFastPath(ctx, state.Kind.ValueString(), state.Prompt.ValueString(), agentResp.FastPath, nil)
 	}
 }
 
 func (r *aiResource) invokeApply(
 	ctx context.Context,
 	priorRaw, plannedRaw, configRaw tftypes.Value,
-	kind string,
+	kind, prompt string,
 	fpEnabled bool,
 	fallbackErr string,
 	diags *diag.Diagnostics,
@@ -839,6 +852,7 @@ func (r *aiResource) invokeApply(
 			"config":        configUnknown,
 		}),
 		kind,
+		prompt,
 		fpEnabled,
 		fallbackErr,
 		&agentResp,
@@ -856,7 +870,7 @@ func (r *aiResource) invokeRPC(
 	method string,
 	request any,
 	unknownPaths map[string][]string,
-	kind string,
+	kind, prompt string,
 	fpEnabled bool,
 	fallbackErr string,
 	out any,
@@ -881,7 +895,7 @@ func (r *aiResource) invokeRPC(
 
 	var fpCtx *protocol.FastPathContext
 	if fpEnabled && kind != "" {
-		cached, hasCached := loadFastPathEntry(pctx, resourceFastPathScope(kind))
+		cached, hasCached := loadFastPathEntry(pctx, resourceFastPathScope(kind, prompt))
 		if hasCached || fallbackErr != "" {
 			fpCtx = &protocol.FastPathContext{
 				Cached:        cached,

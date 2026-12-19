@@ -25,8 +25,8 @@ const (
 // ProviderContext carries the provider-level prompt/context that applies to
 // every resource using the provider alias.
 type ProviderContext struct {
-	Settings     json.RawMessage `json:"settings,omitempty"`
-	Instructions string          `json:"instructions,omitempty"`
+	Settings json.RawMessage `json:"settings,omitempty"`
+	Prompt   string          `json:"prompt,omitempty"`
 }
 
 // FastPath carries learned deterministic execution templates and compact

@@ -30,8 +30,8 @@ provider "ai" {
     connection_string = azurerm_storage_account.data.primary_connection_string
   }
 
-  # Optional extra guidance shared by every resource under this provider alias.
-  instructions = "Use the local az CLI with settings.connection_string."
+  # Optional extra guidance shared by every resource and data source under this provider alias.
+  prompt = "Use the local az CLI with settings.connection_string."
 
   # Optional: enable fast-path caching by default (defaults to false; overridden by resource/data source fast_path).
   # fast_path = true
@@ -40,7 +40,7 @@ provider "ai" {
 
 - **`agent` (required block)**: configures the headless agent CLI via `path` (executable name on `PATH` or filesystem path) and optional `args`. The prompt is sent on stdin by default, or substituted wherever `{{prompt}}` appears in `args`. The CLI must print a single JSON response object (optionally in a markdown code fence) to stdout.
 - **`settings` (optional dynamic)**: arbitrary provider context (platform, scope, auth, conventions, etc.) passed in the prompt to every resource operation.
-- **`instructions` (optional string)**: additional prompt instructions applied to every resource.
+- **`prompt` (optional string)**: additional prompt applied to every resource and data source.
 - **`fast_path` (optional bool, default `false`)**: enables deterministic fast-path caching for resources and data sources under this provider alias unless overridden at the resource or data source level.
 
 ## Resource Schema (`ai_resource`)
@@ -62,6 +62,7 @@ resource "ai_resource" "docs" {
 - **`properties` (required dynamic)**: desired values of the fields Terraform manages. Removing a key relinquishes ownership without resetting the remote setting.
 - **`id` (computed string)**: stable remote identifier recorded on create and reused for read/update/delete.
 - **`output` (computed dynamic)**: full state-safe remote API model observed by the agent, including unmanaged fields.
+- **`prompt` (optional string)**: per-resource prompt passed to the agent in addition to provider prompt.
 - **`fast_path` (optional bool)**: overrides the provider’s `fast_path` setting for this resource.
 
 Dynamic value conversion and managed-field masking use [`github.com/magodo/terraform-plugin-framework-helper`](https://github.com/magodo/terraform-plugin-framework-helper).
@@ -94,8 +95,8 @@ data "ai_resources" "acctest_rgs" {
 }
 ```
 
-- **`data "ai_resource"`**: `kind` (required), `id` (optional, computed), `parent_id` (optional), `query` (optional dynamic), `output` (computed dynamic JSON **object**), `fast_path` (optional bool).
-- **`data "ai_resources"`**: `kind` (required), `parent_id` (optional), `query` (optional dynamic), `output` (computed dynamic JSON **array**, `[]` when empty), `fast_path` (optional bool).
+- **`data "ai_resource"`**: `kind` (required), `id` (optional, computed), `parent_id` (optional), `query` (optional dynamic), `output` (computed dynamic JSON **object**), `prompt` (optional string), `fast_path` (optional bool).
+- **`data "ai_resources"`**: `kind` (required), `parent_id` (optional), `query` (optional dynamic), `output` (computed dynamic JSON **array**, `[]` when empty), `prompt` (optional string), `fast_path` (optional bool).
 
 ## Protocol v6 Agent Contract
 

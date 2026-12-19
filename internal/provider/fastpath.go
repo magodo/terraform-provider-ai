@@ -58,8 +58,9 @@ var (
 )
 
 type fastPathCacheFile struct {
-	Kind  string `json:"kind"`
-	Scope string `json:"scope,omitempty"`
+	Kind   string `json:"kind"`
+	Scope  string `json:"scope,omitempty"`
+	Prompt string `json:"prompt,omitempty"`
 	protocol.FastPath
 }
 
@@ -67,8 +68,12 @@ type fastPathCacheFile struct {
 // The resulting directory layout is:
 //
 //	<cacheDir>/<settings_prefix>-<provider_hash>/<kind>/<other>.json
+//
+// Prompt is stored inside the JSON file (not in the filename) so a single file
+// per (kind, scope) is invalidated and replaced when prompt changes.
 type fastPathScope struct {
 	Kind         string
+	Prompt       string
 	IsDataSource bool
 	IsList       bool
 	HasID        bool
@@ -76,8 +81,11 @@ type fastPathScope struct {
 	QueryShape   string
 }
 
-func resourceFastPathScope(kind string) fastPathScope {
-	return fastPathScope{Kind: kind}
+func resourceFastPathScope(kind, prompt string) fastPathScope {
+	return fastPathScope{
+		Kind:   kind,
+		Prompt: strings.TrimSpace(prompt),
+	}
 }
 
 func keyMutex(key string) *sync.Mutex {
@@ -103,14 +111,14 @@ func fastPathCacheDir() (string, bool) {
 
 // providerContextDirName returns a deterministic directory name composed of a
 // sanitized prefix derived from provider settings and a SHA-256 hash suffix of
-// the full provider context (settings + instructions).
+// the full provider context (settings + prompt).
 func providerContextDirName(pctx protocol.ProviderContext) (string, error) {
 	raw, err := json.Marshal(struct {
-		Settings     json.RawMessage `json:"settings,omitempty"`
-		Instructions string          `json:"instructions,omitempty"`
+		Settings json.RawMessage `json:"settings,omitempty"`
+		Prompt   string          `json:"prompt,omitempty"`
 	}{
-		Settings:     pctx.Settings,
-		Instructions: pctx.Instructions,
+		Settings: pctx.Settings,
+		Prompt:   pctx.Prompt,
 	})
 	if err != nil {
 		return "", err
@@ -498,12 +506,17 @@ func loadFastPathEntry(pctx protocol.ProviderContext, scope fastPathScope) (*pro
 	if entry.Kind != scope.Kind || (entry.Scope != "" && entry.Scope != fileBase) {
 		return nil, false
 	}
+	if strings.TrimSpace(entry.Prompt) != strings.TrimSpace(scope.Prompt) {
+		return nil, false
+	}
 	return sanitizeFastPathFor(&entry.FastPath, scope.IsDataSource)
 }
 
 // saveFastPathEntry merges valid fields from fp (and optional validated
 // property keys) into the cached entry for (pctx, scope) under a per-path mutex
-// and cross-process file lock, then atomically renames the cache file.
+// and cross-process file lock, then atomically renames the cache file. If the
+// stored prompt differs from scope.Prompt, the prior entry is invalidated and
+// replaced in-place.
 func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, scope fastPathScope, fp *protocol.FastPath, validatedPropsJSON json.RawMessage) {
 	sanitized, hasIncoming := sanitizeFastPathFor(fp, scope.IsDataSource)
 	if !hasIncoming {
@@ -538,10 +551,14 @@ func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, scope
 	}
 	defer unlock()
 
+	wantPrompt := strings.TrimSpace(scope.Prompt)
 	var existing *protocol.FastPath
 	if raw, err := os.ReadFile(cachePath); err == nil {
 		var prev fastPathCacheFile
-		if json.Unmarshal(raw, &prev) == nil && prev.Kind == scope.Kind && (prev.Scope == "" || prev.Scope == fileBase) {
+		if json.Unmarshal(raw, &prev) == nil &&
+			prev.Kind == scope.Kind &&
+			(prev.Scope == "" || prev.Scope == fileBase) &&
+			strings.TrimSpace(prev.Prompt) == wantPrompt {
 			existing, _ = sanitizeFastPathFor(&prev.FastPath, scope.IsDataSource)
 		}
 	}
@@ -550,6 +567,7 @@ func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, scope
 	payload, err := json.MarshalIndent(fastPathCacheFile{
 		Kind:     scope.Kind,
 		Scope:    fileBase,
+		Prompt:   wantPrompt,
 		FastPath: *merged,
 	}, "", "  ")
 	if err != nil {

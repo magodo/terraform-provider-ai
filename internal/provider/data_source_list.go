@@ -41,6 +41,7 @@ type dataSourceListModel struct {
 	Kind     types.String  `tfsdk:"kind"`
 	Query    types.Dynamic `tfsdk:"query"`
 	Output   types.Dynamic `tfsdk:"output"`
+	Prompt   types.String  `tfsdk:"prompt"`
 	FastPath types.Bool    `tfsdk:"fast_path"`
 }
 
@@ -63,6 +64,10 @@ func aiDataSourcesSchema() schema.Schema {
 			"output": schema.DynamicAttribute{
 				Computed:    true,
 				Description: "JSON array of matching state-safe remote objects observed by the agent (empty list when no objects match).",
+			},
+			"prompt": schema.StringAttribute{
+				Optional:    true,
+				Description: "Optional per-data-source prompt passed to the agent in addition to provider prompt.",
 			},
 			"fast_path": schema.BoolAttribute{
 				Optional:    true,
@@ -181,6 +186,7 @@ func dataListFastPathScope(cfg *dataSourceListModel, queryJSON json.RawMessage) 
 	}
 	return fastPathScope{
 		Kind:         cfg.Kind.ValueString(),
+		Prompt:       strings.TrimSpace(cfg.Prompt.ValueString()),
 		IsDataSource: true,
 		IsList:       true,
 		HasParentID:  hasParent,
@@ -303,7 +309,7 @@ func (d *aiDataSources) invokeRPC(
 		queryJSON, _ := dynamic.ToJSON(cfg.Query)
 		cached, hasCached := loadFastPathEntry(pctx, dataListFastPathScope(cfg, queryJSON))
 		if !hasCached {
-			cached, hasCached = loadFastPathEntry(pctx, resourceFastPathScope(kind))
+			cached, hasCached = loadFastPathEntry(pctx, resourceFastPathScope(kind, cfg.Prompt.ValueString()))
 		}
 		if hasCached || fallbackErr != "" {
 			fpCtx = &protocol.FastPathContext{
