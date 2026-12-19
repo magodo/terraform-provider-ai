@@ -26,6 +26,9 @@ go generate ./...
 ## Tests
 
 ```sh
-go test ./...                                     # unit tests
-TEST_REAL_PI=1 go test -count=1 ./internal/agent  # real `pi` CLI + local mock model server
+go test ./...                                         # unit tests (no terraform binary required)
+TF_ACC=1 go test -v -run TestAcc ./internal/provider  # parallel terraform-plugin-testing acceptance suite (requires `terraform` on PATH)
+TEST_REAL_PI=1 go test -count=1 ./internal/agent      # real `pi` CLI + local mock model server
 ```
+
+The acceptance suite needs no cloud account, `python3`, or `curl`: it runs an in-process `httptest.Server` REST backend, and the compiled test binary re-executes itself as the mock agent (`--mock-agent`) and as the fast-path HTTP client (`--mock-http`).
