@@ -132,8 +132,13 @@ func projectJSON(observed, mask json.RawMessage) json.RawMessage {
 }
 
 // decodeObservation decodes the full observed remote object into output and
-// projects the managed keys into properties.
-func decodeObservation(ctx context.Context, currentProps types.Dynamic, mask, outputJSON json.RawMessage) (managed types.Dynamic, fullOutput types.Dynamic, err error) {
+// projects the managed keys into properties. When the agent supplies
+// propsJSON (new_state.properties mapped from live remote state), Go projects
+// the ownership mask against propsJSON so shape/casing differences and
+// semantic normalizations are respected while unowned keys can never leak in.
+// When propsJSON is empty/non-object (e.g. fast-path commands), it falls back
+// to projecting directly from outputJSON.
+func decodeObservation(ctx context.Context, currentProps types.Dynamic, mask, propsJSON, outputJSON json.RawMessage) (managed types.Dynamic, fullOutput types.Dynamic, err error) {
 	if !protocol.IsJSONObject(outputJSON) {
 		return types.DynamicNull(), types.DynamicNull(), errors.New("new_state.output must be a JSON object")
 	}
@@ -143,7 +148,11 @@ func decodeObservation(ctx context.Context, currentProps types.Dynamic, mask, ou
 		return types.DynamicNull(), types.DynamicNull(), fmt.Errorf("decode output: %w", err)
 	}
 
-	projected := projectJSON(outputJSON, mask)
+	source := outputJSON
+	if protocol.IsJSONObject(propsJSON) {
+		source = propsJSON
+	}
+	projected := projectJSON(source, mask)
 
 	if !currentProps.IsNull() && !currentProps.IsUnknown() && currentProps.UnderlyingValue() != nil {
 		managed, err = dynamic.FromJSON(projected, currentProps.UnderlyingValue().Type(ctx))

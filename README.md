@@ -113,7 +113,7 @@ Each resource and data source lifecycle hook invokes the agent CLI directly with
 
 - Unknown Terraform values are encoded as `null` in the request JSON and listed explicitly in `unknown_paths`.
 - Create, update, and delete all use `ApplyResourceChange` (`prior_state == null` for create, `planned_state == null` for delete, both non-null for in-place update).
-- The provider projects managed `properties` from `new_state.output` using a key-only ownership mask stored in resource private state (`jsonset.NullifyObject`), so unmanaged remote fields stay in `output` without causing perpetual diffs, while drift on managed fields is detected and reconciled.
+- The agent returns `new_state.properties` mapped from the live remote `output` (preserving real drift while handling casing/shape differences), and the provider enforces a key-only ownership mask stored in resource private state (`jsonset.NullifyObject`), falling back to direct `output` projection when `new_state.properties` is omitted.
 
 ## Try It Locally
 

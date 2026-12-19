@@ -321,7 +321,7 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		return
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, state.Properties, mask, rs.Output)
+	managed, fullOutput, err := decodeObservation(ctx, state.Properties, mask, rs.Properties, rs.Output)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ReadResource output", err.Error())
 		return
@@ -398,7 +398,7 @@ func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, 
 		return fmt.Sprintf("cached read_command %v failed: %s", entry.ReadCommand, err.Error()), false
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, state.Properties, mask, outputJSON)
+	managed, fullOutput, err := decodeObservation(ctx, state.Properties, mask, nil, outputJSON)
 	if err != nil {
 		tflog.Debug(ctx, "Fast-path ReadResource decode failed; falling back to agent", map[string]any{
 			"kind":        kind,
@@ -445,12 +445,12 @@ func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel,
 		return resourceModel{}, fmt.Sprintf("cached create_command %v failed: %s", entry.CreateCommand, err.Error()), false
 	}
 
-	managed, fullOutput, decErr := decodeObservation(ctx, plan.Properties, mask, outputJSON)
+	managed, fullOutput, decErr := decodeObservation(ctx, plan.Properties, mask, nil, outputJSON)
 	if (decErr != nil || !managed.Equal(plan.Properties)) && len(entry.ReadCommand) > 0 {
 		vars.ID = id
 		vars.Output = outputJSON
 		if readOut, rerr := runFastPathRead(ctx, entry.ReadCommand, vars); rerr == nil {
-			managed, fullOutput, decErr = decodeObservation(ctx, plan.Properties, mask, readOut)
+			managed, fullOutput, decErr = decodeObservation(ctx, plan.Properties, mask, nil, readOut)
 		}
 	}
 	if decErr != nil || !managed.Equal(plan.Properties) {
@@ -515,10 +515,10 @@ func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourc
 		return resourceModel{}, fmt.Sprintf("cached update_command %v failed: %s", entry.UpdateCommand, err.Error()), false
 	}
 
-	managed, fullOutput, decErr := decodeObservation(ctx, plan.Properties, mask, outputJSON)
+	managed, fullOutput, decErr := decodeObservation(ctx, plan.Properties, mask, nil, outputJSON)
 	if (decErr != nil || !managed.Equal(plan.Properties)) && len(entry.ReadCommand) > 0 {
 		if readOut, rerr := runFastPathRead(ctx, entry.ReadCommand, vars); rerr == nil {
-			managed, fullOutput, decErr = decodeObservation(ctx, plan.Properties, mask, readOut)
+			managed, fullOutput, decErr = decodeObservation(ctx, plan.Properties, mask, nil, readOut)
 		}
 	}
 	if decErr != nil || !managed.Equal(plan.Properties) {
@@ -634,7 +634,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		return
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, rs.Output)
+	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, rs.Properties, rs.Output)
 	if err != nil {
 		// Record the newly created ID even if output decoding failed so a retry
 		// does not create a duplicate remote object.
@@ -758,7 +758,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		return
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, rs.Output)
+	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, rs.Properties, rs.Output)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ApplyResourceChange output", err.Error())
 		return
@@ -835,7 +835,7 @@ func (r *aiResource) reconcileApply(
 		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, rs.Output)
+	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, rs.Properties, rs.Output)
 	if err != nil {
 		diags.AddError("Invalid reconciliation output", err.Error())
 		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false

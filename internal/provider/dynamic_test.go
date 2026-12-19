@@ -99,7 +99,7 @@ func TestManagedProjectionAndDrift(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			managed, output, err := decodeObservation(ctx, desired, mask, []byte(tt.remoteJSON))
+			managed, output, err := decodeObservation(ctx, desired, mask, nil, []byte(tt.remoteJSON))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -114,5 +114,45 @@ func TestManagedProjectionAndDrift(t *testing.T) {
 				t.Fatalf("matchesObservedOutput = %v, want %v", gotMatch, tt.wantMatch)
 			}
 		})
+	}
+}
+
+func TestDecodeObservationUsesAgentPropertiesWithOwnershipMask(t *testing.T) {
+	ctx := t.Context()
+	// User configured snake_case / flat properties while raw API output is camelCase & nested.
+	desired, err := dynamic.FromJSONImplied([]byte(`{"name":"vnet-1","location":"eastus","address_space":{"address_prefixes":["10.0.0.0/16"]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mask, err := buildManagedMask(desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rawOutput := []byte(`{"id":"/vnets/vnet-1","name":"vnet-1","location":"East US","properties":{"addressSpace":{"addressPrefixes":["10.0.0.0/16"]},"provisioningState":"Succeeded"}}`)
+	// Agent maps live values into user's schema and accidentally includes an extra unowned key.
+	agentProps := []byte(`{"name":"vnet-1","location":"eastus","address_space":{"address_prefixes":["10.0.0.0/16"],"extra":"ignored"},"unowned":123}`)
+
+	managed, fullOutput, err := decodeObservation(ctx, desired, mask, agentProps, rawOutput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !managed.Equal(desired) {
+		gotJSON, _ := dynamic.ToJSON(managed)
+		t.Fatalf("expected managed properties to match desired after mask projection, got %s", gotJSON)
+	}
+	outJSON, _ := dynamic.ToJSON(fullOutput)
+	if !strings.Contains(string(outJSON), `"provisioningState":"Succeeded"`) {
+		t.Fatalf("expected full raw output preserved, got %s", outJSON)
+	}
+
+	// Real drift reported via agentProps is preserved.
+	driftedProps := []byte(`{"name":"vnet-1","location":"westus","address_space":{"address_prefixes":["10.0.0.0/16"]}}`)
+	managedDrift, _, err := decodeObservation(ctx, desired, mask, driftedProps, rawOutput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if managedDrift.Equal(desired) {
+		t.Fatal("expected real drift in new_state.properties to be detected")
 	}
 }
