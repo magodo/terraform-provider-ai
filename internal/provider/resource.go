@@ -647,7 +647,14 @@ func (r *aiResource) tryFastPathPlan(ctx context.Context, hasPrior bool, prior, 
 }
 
 func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, mask json.RawMessage) (fallbackErr string, handled bool) {
-	if r.cfg == nil || !r.cfg.fastPathEnabled(state.FastPath) || r.cfg.flexiblePropertiesEnabled(state.FlexibleProperties) {
+	if r.cfg == nil || !r.cfg.fastPathEnabled(state.FastPath) {
+		return "", false
+	}
+	if r.cfg.flexiblePropertiesEnabled(state.FlexibleProperties) {
+		tflog.Info(ctx, "Fast-path ReadResource suppressed because flexible_properties is enabled", map[string]any{
+			"kind": state.Kind.ValueString(),
+			"id":   state.ID.ValueString(),
+		})
 		return "", false
 	}
 	pctx, err := r.cfg.buildPromptContext()
@@ -693,7 +700,13 @@ func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, 
 }
 
 func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel, mask json.RawMessage) (created resourceModel, fallbackErr string, handled bool) {
-	if r.cfg == nil || !r.cfg.fastPathEnabled(plan.FastPath) || r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties) {
+	if r.cfg == nil || !r.cfg.fastPathEnabled(plan.FastPath) {
+		return resourceModel{}, "", false
+	}
+	if r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties) {
+		tflog.Info(ctx, "Fast-path Create suppressed because flexible_properties is enabled", map[string]any{
+			"kind": plan.Kind.ValueString(),
+		})
 		return resourceModel{}, "", false
 	}
 	pctx, err := r.cfg.buildPromptContext()
@@ -761,7 +774,14 @@ func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel,
 }
 
 func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourceModel, mask json.RawMessage) (updated resourceModel, fallbackErr string, handled bool) {
-	if r.cfg == nil || !r.cfg.fastPathEnabled(plan.FastPath) || r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties) {
+	if r.cfg == nil || !r.cfg.fastPathEnabled(plan.FastPath) {
+		return resourceModel{}, "", false
+	}
+	if r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties) {
+		tflog.Info(ctx, "Fast-path Update suppressed because flexible_properties is enabled", map[string]any{
+			"kind": plan.Kind.ValueString(),
+			"id":   prior.ID.ValueString(),
+		})
 		return resourceModel{}, "", false
 	}
 	pctx, err := r.cfg.buildPromptContext()
