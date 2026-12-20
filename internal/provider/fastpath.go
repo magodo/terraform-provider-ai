@@ -346,14 +346,21 @@ func validateCommandTemplateFor(cmd []string, ck commandKind) error {
 				continue
 			}
 			switch {
-			case name == "id", strings.HasPrefix(name, "output."), strings.HasPrefix(name, "query."):
+			case name == "id", strings.HasPrefix(name, "output."):
 				hasInstanceRef = true
-			case strings.HasPrefix(name, "properties."):
+			case strings.HasPrefix(name, "query."):
+				if ck != cmdKindDataRead {
+					return fmt.Errorf("placeholder %q is only allowed in data source read_command", m[0])
+				}
 				hasInstanceRef = true
-				hasPayloadRef = true
-			case name == "properties_json", name == "body_json", name == "patch_json", name == "merged_json":
-				if ck == cmdKindReadOrDelete || ck == cmdKindDataRead {
+			case name == "properties_json":
+				if ck != cmdKindCreate && ck != cmdKindUpdate {
 					return fmt.Errorf("payload placeholder %q is not allowed in read/delete command", m[0])
+				}
+				hasPayloadRef = true
+			case name == "patch_json", name == "merged_json":
+				if ck != cmdKindUpdate {
+					return fmt.Errorf("payload placeholder %q is only allowed in update_command", m[0])
 				}
 				hasPayloadRef = true
 			case name == "kind", name == "parent_id", strings.HasPrefix(name, "settings."):
@@ -367,17 +374,17 @@ func validateCommandTemplateFor(cmd []string, ck commandKind) error {
 	switch ck {
 	case cmdKindReadOrDelete:
 		if !hasInstanceRef {
-			return errors.New("command arguments must reference {{id}}, {{properties.<key>}}, or {{output.<key>}}")
+			return errors.New("command arguments must reference {{id}} or {{output.<key>}}")
 		}
 	case cmdKindDataRead, cmdKindActionInvoke:
 		// Singleton data sources and actions may have no instance placeholder.
 	case cmdKindCreate:
 		if !hasPayloadRef {
-			return errors.New("create_command must reference {{properties_json}}, {{body_json}}, or {{properties.<key>}}")
+			return errors.New("create_command must reference {{properties_json}}")
 		}
 	case cmdKindUpdate:
 		if !hasInstanceRef || !hasPayloadRef {
-			return errors.New("update_command must reference an instance placeholder and a payload placeholder")
+			return errors.New("update_command must reference {{id}}/{{output.<key>}} and {{patch_json}}/{{merged_json}}/{{properties_json}}")
 		}
 	}
 	return nil
@@ -668,20 +675,6 @@ func resolveFastPathArgsFor(template []string, ck commandKind, vars fastPathVars
 		return nil, err
 	}
 
-	// Collect top-level property keys referenced via {{properties.<key>}} so
-	// {{body_json}} can omit keys already encoded in URL/flag placeholders.
-	referencedTopKeys := map[string]struct{}{}
-	for _, arg := range template[1:] {
-		for _, m := range placeholderPattern.FindAllStringSubmatch(arg, -1) {
-			if rest, ok := strings.CutPrefix(m[1], "properties."); ok {
-				top, _, _ := strings.Cut(rest, ".")
-				if top != "" {
-					referencedTopKeys[top] = struct{}{}
-				}
-			}
-		}
-	}
-
 	args := make([]string, len(template)-1)
 	for i, arg := range template[1:] {
 		var resolveErr error
@@ -690,7 +683,7 @@ func resolveFastPathArgsFor(template []string, ck commandKind, vars fastPathVars
 				return token
 			}
 			name := token[2 : len(token)-2]
-			val, err := lookupPlaceholder(name, vars, referencedTopKeys)
+			val, err := lookupPlaceholder(name, vars)
 			if err != nil {
 				resolveErr = err
 				return token
@@ -705,7 +698,7 @@ func resolveFastPathArgsFor(template []string, ck commandKind, vars fastPathVars
 	return args, nil
 }
 
-func lookupPlaceholder(name string, vars fastPathVars, referencedTopKeys map[string]struct{}) (string, error) {
+func lookupPlaceholder(name string, vars fastPathVars) (string, error) {
 	switch {
 	case name == "id":
 		if vars.ID == "" {
@@ -746,14 +739,10 @@ func lookupPlaceholder(name string, vars fastPathVars, referencedTopKeys map[str
 		return lookupJSONScalar(vars.Parameters, strings.TrimPrefix(name, "parameters."))
 	case name == "properties_json":
 		return compactJSONObject(vars.Properties, "{{properties_json}}")
-	case name == "body_json":
-		return buildBodyJSON(vars.Properties, referencedTopKeys)
 	case name == "patch_json":
 		return buildPatchJSON(vars.PriorProperties, vars.Output, vars.Properties)
 	case name == "merged_json":
 		return buildMergedJSON(vars.Output, vars.Properties)
-	case strings.HasPrefix(name, "properties."):
-		return lookupJSONScalar(vars.Properties, strings.TrimPrefix(name, "properties."))
 	case strings.HasPrefix(name, "query."):
 		return lookupJSONScalar(vars.Query, strings.TrimPrefix(name, "query."))
 	case strings.HasPrefix(name, "output."):
@@ -774,28 +763,6 @@ func compactJSONObject(raw json.RawMessage, label string) (string, error) {
 		return "", fmt.Errorf("compact %s: %w", label, err)
 	}
 	return buf.String(), nil
-}
-
-func buildBodyJSON(propsJSON json.RawMessage, omitKeys map[string]struct{}) (string, error) {
-	if !protocol.IsJSONObject(propsJSON) {
-		return "", errors.New("placeholder {{body_json}} requires a JSON object")
-	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(propsJSON, &obj); err != nil {
-		return "", err
-	}
-	filtered := make(map[string]json.RawMessage, len(obj))
-	for k, v := range obj {
-		if _, omit := omitKeys[k]; omit {
-			continue
-		}
-		filtered[k] = v
-	}
-	out, err := json.Marshal(filtered)
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
 }
 
 func buildPatchJSON(priorPropsJSON, priorOutputJSON, planPropsJSON json.RawMessage) (string, error) {
@@ -1005,14 +972,6 @@ func runFastPathDataRead(ctx context.Context, template []string, vars fastPathVa
 // runFastPathCreate executes a cached create_command template and returns the
 // created object's ID and JSON representation.
 func runFastPathCreate(ctx context.Context, entry *protocol.FastPath, vars fastPathVars) (id string, outputJSON json.RawMessage, err error) {
-	// If read_command does not require {{id}} or {{output.*}}, verify the target
-	// does not already exist before creating so we never overwrite an existing object.
-	if len(entry.ReadCommand) > 0 && !templateUsesPlaceholder(entry.ReadCommand, "id") && !strings.Contains(strings.Join(entry.ReadCommand[1:], " "), "{{output.") {
-		if _, rerr := runFastPathRead(ctx, entry.ReadCommand, vars); rerr == nil {
-			return "", nil, errors.New("pre-create read_command succeeded; refusing to overwrite existing resource")
-		}
-	}
-
 	raw, err := runFastPathCommandFor(ctx, entry.CreateCommand, cmdKindCreate, vars)
 	if err != nil {
 		return "", nil, fmt.Errorf("create_command failed: %w", err)

@@ -470,13 +470,13 @@ func mockHandleApply(rawReq json.RawMessage, baseURL, selfExe string, enableFP, 
 		rsJSON, _ := json.Marshal(rs)
 		resp := protocol.ApplyResourceChangeResponse{NewState: rsJSON}
 		if enableFP && !flexible {
-			createURL := "{{settings.base_url}}/scopes/default/{{kind}}/{{properties.name}}"
+			createURL := "{{settings.base_url}}/scopes/default/{{kind}}"
 			if parentID != "" {
-				createURL = "{{settings.base_url}}{{parent_id}}/{{kind}}/{{properties.name}}"
+				createURL = "{{settings.base_url}}{{parent_id}}/{{kind}}"
 			}
 			resp.FastPath = &protocol.FastPath{
 				CreateCommand: []string{
-					selfExe, "--mock-http", "PUT", createURL,
+					selfExe, "--mock-http", "POST", createURL,
 					"--header", "If-None-Match: *",
 					"--body", "{{properties_json}}",
 				},

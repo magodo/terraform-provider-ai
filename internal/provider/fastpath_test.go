@@ -52,9 +52,7 @@ func TestSettingsPrefixNeverContainsValues(t *testing.T) {
 
 func TestValidateCommandTemplate(t *testing.T) {
 	valid := [][]string{
-		{"az", "group", "show", "--name", "{{properties.name}}", "--subscription", "{{settings.subscription_id}}", "-o", "json"},
-		{"az", "rest", "--method", "get", "--uri", "{{id}}?api-version=2021-04-01"},
-		{"gh", "api", "repos/{{parent_id}}/{{properties.name}}"},
+		{"az", "rest", "--method", "get", "--uri", "{{id}}?api-version=2021-04-01", "--subscription", "{{settings.subscription_id}}"},
 		{"cat", "{{id}}"},
 		{"rm", "{{id}}"},
 		{"gh", "api", "repositories/{{output.id}}"},
@@ -72,8 +70,11 @@ func TestValidateCommandTemplate(t *testing.T) {
 		{"bash", "-c", "cat {{id}}"},
 		{"/bin/sh", "-c", "rm {{id}}"},
 		{"az", "group", "show", "--name", "hardcoded-rg", "-o", "json"},
+		{"az", "group", "show", "--name", "{{properties.name}}", "-o", "json"},
 		{"az", "account", "show", "--subscription", "{{settings.subscription_id}}"},
 		{"cat", "{{unknown.field}}"},
+		{"cli", "get", "{{id}}", "--body", "{{properties_json}}"},
+		{"cli", "get", "{{id}}", "--body", "{{patch_json}}"},
 	}
 	for _, cmd := range invalid {
 		if err := validateCommandTemplate(cmd); err == nil {
@@ -81,21 +82,42 @@ func TestValidateCommandTemplate(t *testing.T) {
 		}
 	}
 
-	// Create/update validation checks.
-	if err := validateCommandTemplateFor([]string{"cli", "put", "{{parent_id}}/{{properties.name}}", "--body", "{{body_json}}"}, cmdKindCreate); err != nil {
+	// Create must use {{properties_json}} and never attribute-specific {{properties.*}}.
+	if err := validateCommandTemplateFor([]string{"cli", "post", "{{parent_id}}/items", "--body", "{{properties_json}}"}, cmdKindCreate); err != nil {
 		t.Fatalf("expected valid create command: %v", err)
 	}
-	if err := validateCommandTemplateFor([]string{"cli", "create", "--static"}, cmdKindCreate); err == nil {
-		t.Fatal("expected static create command to be rejected")
+	for _, cmd := range [][]string{
+		{"cli", "create", "--static"},
+		{"cli", "create", "--name", "{{properties.name}}"},
+		{"cli", "put", "{{parent_id}}/{{properties.name}}", "--body", "{{properties_json}}"},
+		{"cli", "put", "{{parent_id}}/{{properties.name}}", "--body", "{{body_json}}"},
+		{"cli", "create", "--body", "{{patch_json}}"},
+		{"cli", "create", "--body", "{{merged_json}}"},
+	} {
+		if err := validateCommandTemplateFor(cmd, cmdKindCreate); err == nil {
+			t.Fatalf("expected invalid create command %v to be rejected", cmd)
+		}
 	}
-	if err := validateCommandTemplateFor([]string{"cli", "patch", "{{id}}", "--body", "{{patch_json}}"}, cmdKindUpdate); err != nil {
-		t.Fatalf("expected valid update command: %v", err)
+
+	// Update must use {{id}}/{{output.*}} and {{patch_json}}/{{merged_json}}/{{properties_json}}.
+	for _, cmd := range [][]string{
+		{"cli", "patch", "{{id}}", "--body", "{{patch_json}}"},
+		{"cli", "put", "{{id}}", "--body", "{{merged_json}}"},
+		{"cli", "patch", "{{output.self_link}}", "--body", "{{properties_json}}"},
+	} {
+		if err := validateCommandTemplateFor(cmd, cmdKindUpdate); err != nil {
+			t.Fatalf("expected valid update command %v, got error: %v", cmd, err)
+		}
 	}
-	if err := validateCommandTemplateFor([]string{"cli", "patch", "--body", "{{patch_json}}"}, cmdKindUpdate); err == nil {
-		t.Fatal("expected update command without instance placeholder to be rejected")
-	}
-	if err := validateCommandTemplateFor([]string{"cli", "get", "{{id}}", "--body", "{{properties_json}}"}, cmdKindReadOrDelete); err == nil {
-		t.Fatal("expected payload placeholder in read command to be rejected")
+	for _, cmd := range [][]string{
+		{"cli", "patch", "--body", "{{patch_json}}"},
+		{"cli", "set-a", "{{id}}", "--a", "{{properties.a}}"},
+		{"cli", "patch", "{{id}}", "--name", "{{properties.name}}", "--body", "{{patch_json}}"},
+		{"cli", "patch", "{{id}}", "--body", "{{body_json}}"},
+	} {
+		if err := validateCommandTemplateFor(cmd, cmdKindUpdate); err == nil {
+			t.Fatalf("expected invalid update command %v to be rejected", cmd)
+		}
 	}
 }
 
@@ -108,17 +130,17 @@ func TestPayloadPlaceholders(t *testing.T) {
 		Output:          json.RawMessage(`{"id":"/items/alpha","name":"alpha","location":"east","tags":{"env":"dev","unowned":"keep"},"extra":1}`),
 	}
 
-	// {{body_json}} omits top-level "name" because {{properties.name}} is in the command.
+	// {{properties_json}} carries the full compacted properties object.
 	args, err := resolveFastPathArgsFor(
-		[]string{"cli", "put", "{{parent_id}}/{{properties.name}}", "--body", "{{body_json}}"},
+		[]string{"cli", "post", "{{parent_id}}", "--body", "{{properties_json}}"},
 		cmdKindCreate,
 		vars,
 	)
 	if err != nil {
-		t.Fatalf("resolve body_json failed: %v", err)
+		t.Fatalf("resolve properties_json failed: %v", err)
 	}
-	if args[1] != "/items/alpha" || strings.Contains(args[3], `"name"`) || !strings.Contains(args[3], `"location":"east"`) {
-		t.Fatalf("unexpected body_json args: %v", args)
+	if args[1] != "/items" || args[3] != string(vars.Properties) {
+		t.Fatalf("unexpected properties_json args: %v", args)
 	}
 
 	// {{patch_json}} includes only changed/added keys.
@@ -258,13 +280,13 @@ func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
 	// Restore v1 entry for the remaining read/delete assertions below.
 	saveFastPathEntry(t.Context(), pctxA, scopeDoc, got, nil)
 
-	// Verify placeholder resolution with parent_id, properties, and settings.
+	// Verify placeholder resolution with parent_id, id, and settings.
 	resolved, err := resolveFastPathArgs(
-		[]string{"gh", "api", "repos/{{parent_id}}/{{properties.name}}", "--hostname", "{{settings.host}}"},
+		[]string{"gh", "api", "repos/{{parent_id}}/{{id}}", "--hostname", "{{settings.host}}"},
 		fastPathVars{
-			ParentID:   "acme",
-			Properties: json.RawMessage(`{"name":"docs"}`),
-			Settings:   json.RawMessage(`{"host":"github.com"}`),
+			ID:       "docs",
+			ParentID: "acme",
+			Settings: json.RawMessage(`{"host":"github.com"}`),
 		},
 	)
 	if err != nil {

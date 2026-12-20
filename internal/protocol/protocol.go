@@ -34,21 +34,17 @@ type ProviderContext struct {
 // FastPath carries learned deterministic execution templates and compact
 // platform context for a (provider_context, kind) pair.
 type FastPath struct {
-	// ReadCommand is a shell-free argv template referencing at least one
-	// instance placeholder ({{id}}, {{properties.<path>}}, or {{output.<path>}})
-	// that prints the full state-safe remote JSON object on exit 0.
+	// ReadCommand is a shell-free argv template referencing {{id}} or
+	// {{output.<path>}} that prints the full state-safe remote JSON object on exit 0.
 	ReadCommand []string `json:"read_command,omitempty"`
 
-	// CreateCommand is a shell-free argv template referencing at least one
-	// property/payload placeholder ({{properties_json}}, {{body_json}}, or
-	// {{properties.<path>}}) that creates the remote object and prints its JSON
-	// representation on exit 0.
+	// CreateCommand is a shell-free argv template referencing {{properties_json}}
+	// that creates the remote object and prints its JSON representation on exit 0.
 	CreateCommand []string `json:"create_command,omitempty"`
 
-	// UpdateCommand is a shell-free argv template referencing at least one
-	// instance placeholder and one payload placeholder ({{properties_json}},
-	// {{body_json}}, {{patch_json}}, {{merged_json}}, or {{properties.<path>}})
-	// that updates the existing remote object in place on exit 0.
+	// UpdateCommand is a shell-free argv template referencing {{id}} or
+	// {{output.<path>}} and a whole-payload placeholder ({{patch_json}},
+	// {{merged_json}}, or {{properties_json}}) that updates the object in place on exit 0.
 	UpdateCommand []string `json:"update_command,omitempty"`
 
 	// DeleteCommand is a shell-free argv template referencing at least one

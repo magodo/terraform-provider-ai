@@ -20,9 +20,9 @@ Cache updates use a per-file mutex, file lock (`flock`), read-merge-write, and a
 
 As operations succeed, the agent lazily populates `fast_path` fields:
 
-- **`read_command`**: shell-free `argv` template (using `{{id}}`, `{{parent_id}}`, `{{properties.<key>}}`, `{{output.<key>}}`, `{{query.<key>}}`, `{{settings.<key>}}`) used to execute `ReadResource` / `ReadDataSource` directly (~0.2–0.3s, 0 LLM calls). Only exit `0` + valid JSON uses the fast path.
-- **`create_command` & `id_path`**: shell-free `argv` template (also supporting `{{properties_json}}` and `{{body_json}}`, which omits top-level keys already referenced via `{{properties.<key>}}`) for deterministic `Create`. Extracts the remote ID from `id_path` (default `"id"`) and verifies convergence before succeeding.
-- **`update_command`**: shell-free `argv` template (also supporting `{{patch_json}}` for changed keys and `{{merged_json}}` which refreshes live `output` and deep-merges `planned_state.properties` to preserve unmanaged fields) for deterministic `Update`.
+- **`read_command`**: shell-free `argv` template (using `{{id}}`, `{{parent_id}}`, `{{output.<key>}}`, `{{query.<key>}}`, `{{settings.<key>}}`) used to execute `ReadResource` / `ReadDataSource` directly (~0.2–0.3s, 0 LLM calls). Only exit `0` + valid JSON uses the fast path.
+- **`create_command` & `id_path`**: shell-free `argv` template using `{{properties_json}}` for deterministic `Create`. Extracts the remote ID from `id_path` (default `"id"`) and verifies convergence before succeeding.
+- **`update_command`**: shell-free `argv` template using `{{id}}`/`{{output.<key>}}` and `{{patch_json}}` (changed keys), `{{merged_json}}` (refreshes live `output` and deep-merges `planned_state.properties`), or `{{properties_json}}` for deterministic `Update`.
 - **`delete_command`**: shell-free `argv` template for `Delete` (verified absent via `read_command` with brief polling when available).
 - **`invoke_command`**: shell-free `argv` template (using `{{action}}`, `{{target_id}}`, `{{kind}}`, `{{parameters.<key>}}`, `{{parameters_json}}`, `{{settings.<key>}}`) for deterministic `InvokeAction`.
 - **`immutable_paths` & `known_keys`**: validated property paths used to evaluate `PlanResourceChange` locally in 0ms when all configured keys are already known (unseen keys always fall back to the agent). A locally answered plan checks only key coverage and immutable-field changes: **values are not semantically validated** (e.g. an out-of-range number passes plan and fails at apply).

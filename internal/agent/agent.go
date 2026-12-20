@@ -139,14 +139,14 @@ var fastPathMethodInstructions = map[string]string{
 
 	protocol.MethodReadResource: `Whenever a single direct shell-free command produces the exact JSON object for new_state.output on exit 0, also include a top-level "fast_path" object:
 {"read_command": ["<cli>", "get", "{{id}}", "--output", "json"], "notes": "..."}
-Supported placeholders (no bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, {{kind}}, {{properties.<key>}}, {{output.<key>}}, {{settings.<key>}}.`,
+Supported placeholders (no bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, {{kind}}, {{output.<key>}}, {{settings.<key>}}.`,
 
 	protocol.MethodApplyResourceChange: `Also include a top-level "fast_path" object with only fields for what just succeeded (never guess untested commands):
 {"read_command": [...], "create_command": [...], "update_command": [...], "delete_command": [...], "id_path": "id", "immutable_paths": [...], "known_keys": [...], "notes": "..."}
-- Supported placeholders in shell-free argv templates (not bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, {{kind}}, {{properties.<key>}}, {{output.<key>}}, {{settings.<key>}}, plus JSON payload placeholders: {{properties_json}} (full properties JSON), {{body_json}} (properties JSON omitting any top-level keys already referenced via {{properties.<key>}}), {{patch_json}} (only changed/added keys on update), and {{merged_json}} (live remote output deep-merged with planned properties).
-- On create: create_command (if a single shell-free command creates the object and prints its JSON object), optional id_path (dot-path to the stable ID in the JSON output; defaults to "id"), read_command, immutable_paths, known_keys, and compact notes.
-- On update: update_command (if a single shell-free command safely patches/updates only owned fields without resetting omitted keys), read_command, immutable_paths, known_keys, and compact notes.
-- On delete: delete_command (shell-free argv with placeholders that deletes the resource) and optional notes.`,
+- Supported placeholders (no bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, {{kind}}, {{output.<key>}}, {{settings.<key>}}, plus whole-payload JSON placeholders: {{properties_json}} (full properties JSON), {{patch_json}} (update only: changed/added keys), and {{merged_json}} (update only: live remote output deep-merged with planned properties).
+- On create: create_command (using {{properties_json}} if a single command creates the object and prints its JSON object), optional id_path (dot-path to the stable ID; defaults to "id"), read_command, immutable_paths, known_keys, and compact notes.
+- On update: update_command (using {{id}}/{{output.<key>}} and {{patch_json}}, {{merged_json}}, or {{properties_json}} if a single command safely updates owned fields without resetting omitted keys), read_command, immutable_paths, known_keys, and compact notes.
+- On delete: delete_command (shell-free argv with {{id}}/{{output.<key>}} that deletes the resource) and optional notes.`,
 
 	protocol.MethodImportResourceState: `Whenever a single direct shell-free command produces the exact JSON object for new_state.output on exit 0 using {{id}} (and optionally {{parent_id}}, {{kind}}, {{settings.<key>}}), also include a top-level "fast_path" object:
 {"read_command": ["<cli>", "get", "{{id}}", "--output", "json"], "notes": "..."}

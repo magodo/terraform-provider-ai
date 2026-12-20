@@ -273,10 +273,9 @@ func (d *aiDataSource) tryFastPathRead(ctx context.Context, cfg *dataSourceModel
 	if (!ok || len(entry.ReadCommand) == 0) && !hasQuery && !cfg.ID.IsNull() && strings.TrimSpace(cfg.ID.ValueString()) != "" {
 		// Reuse a managed resource's cached read_command only when looking up
 		// solely by id (no query filters) and the command does not depend on
-		// {{properties.*}} or {{output.*}}.
+		// {{output.*}}.
 		if resEntry, rok := loadFastPathEntry(pctx, resourceFastPathScope(kind, cfg.Prompt.ValueString())); rok && len(resEntry.ReadCommand) > 0 {
-			joined := strings.Join(resEntry.ReadCommand[1:], " ")
-			if !strings.Contains(joined, "{{properties.") && !strings.Contains(joined, "{{output.") {
+			if !strings.Contains(strings.Join(resEntry.ReadCommand[1:], " "), "{{output.") {
 				entry = resEntry
 				ok = true
 			}

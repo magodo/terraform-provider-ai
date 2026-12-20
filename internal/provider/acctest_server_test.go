@@ -246,9 +246,41 @@ func (b *accBackend) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Resource CRUD: /scopes/{scope}/{kind}/{name}
+	// Resource CRUD: POST /scopes/{scope}/{kind} (create) or
+	// GET|PUT|PATCH|DELETE /scopes/{scope}/{kind}/{name}.
 	if strings.HasPrefix(path, "/scopes/") {
 		parts := strings.Split(strings.TrimPrefix(path, "/scopes/"), "/")
+		if r.Method == http.MethodPost && len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+			body, err := readJSONBody(r)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			name, _ := body["name"].(string)
+			if strings.TrimSpace(name) == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "body must include non-empty name"})
+				return
+			}
+			scope, kind := parts[0], parts[1]
+			id := fmt.Sprintf("/scopes/%s/%s/%s", scope, kind, name)
+			if r.Header.Get("If-None-Match") == "*" {
+				if _, exists := b.items[id]; exists {
+					writeJSON(w, http.StatusConflict, map[string]any{"error": "already exists"})
+					return
+				}
+			}
+			obj := cloneJSONMap(body)
+			obj["id"] = id
+			obj["parentId"] = "/scopes/" + scope
+			obj["kind"] = kind
+			obj["name"] = name
+			obj["revision"] = float64(1)
+			obj["etag"] = "etag-1"
+			obj["serverNote"] = "unmanaged-server-field"
+			b.items[id] = obj
+			writeJSON(w, http.StatusCreated, b.applyDelayedView(id, obj))
+			return
+		}
 		if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "expected /scopes/{scope}/{kind}/{name}"})
 			return

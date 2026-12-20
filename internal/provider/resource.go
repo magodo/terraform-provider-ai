@@ -1470,8 +1470,7 @@ func (r *aiResource) tryFastPathImport(ctx context.Context, id, kind, parentID s
 	if !ok || len(entry.ReadCommand) == 0 {
 		return resourceModel{}, "", false
 	}
-	joined := strings.Join(entry.ReadCommand[1:], " ")
-	if strings.Contains(joined, "{{properties.") || strings.Contains(joined, "{{output.") {
+	if strings.Contains(strings.Join(entry.ReadCommand[1:], " "), "{{output.") {
 		return resourceModel{}, "", false
 	}
 
