@@ -95,7 +95,7 @@ resource "ai_resource" "storage" {
 - `parent_id` (String) Optional identifier of the parent scope or container for this object.
 
 	~> If the value of this attribute changes, Terraform will destroy and recreate the resource.
-- `prompt` (String) Optional per-resource prompt passed to the agent in addition to provider prompt.
+- `prompt` (String) Optional per-resource prompt passed to the agent in addition to provider prompt. By default, an in-place update fails at plan time if it would require separate writes to other remote objects or a disruptive step such as a restart. Allow such steps explicitly here or in the provider prompt.
 - `properties_wo` (Dynamic, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Write-only fields (Terraform 1.11+), using the same nesting as `properties` without overlapping it. They are applied on create and whenever `properties_wo_version` changes, are never stored in plan or state, and are not checked for drift. The agent (and its model provider) still sees the values.
 
 	-> Ensure that if an attribute is set, also these are set: "[properties_wo_version]".

@@ -133,7 +133,7 @@ func aiResourceSchema() schema.Schema {
 			},
 			"prompt": schema.StringAttribute{
 				Optional:    true,
-				Description: "Optional per-resource prompt passed to the agent in addition to provider prompt.",
+				Description: "Optional per-resource prompt passed to the agent in addition to provider prompt. By default, an in-place update fails at plan time if it would require separate writes to other remote objects or a disruptive step such as a restart. Allow such steps explicitly here or in the provider prompt.",
 			},
 			"fast_path": schema.BoolAttribute{
 				Optional:    true,
