@@ -83,6 +83,7 @@ var methodInstructions = map[string]string{
 	protocol.MethodPlanResourceChange: `RPC: PlanResourceChange
 Validate known fields and evaluate the proposed change between request.prior_state and request.proposed_new_state. Do NOT mutate any remote resource.
 Omitting a field from properties relinquishes Terraform ownership and does NOT reset the remote field or require replacement.
+A non-null properties_wo_version indicates additional write-only inputs are supplied at apply, not plan. Do not require their values for planning or treat the version as a remote field.
 If modifying an existing resource (prior_state != null) changes an immutable property that requires destroy-and-recreate, list its path in requires_replace (e.g. [["properties", "name"]] or [["properties"]]).
 Response JSON schema:
 {"requires_replace": [["properties", "..."]], "diagnostics": []}`,
@@ -100,6 +101,7 @@ Execute the approved change using local tools, minimizing tool turns (e.g. use t
 - If request.prior_state is null and request.planned_state is non-null: CREATE the remote object with request.planned_state.properties. Wait for any asynchronous/long-running provisioning to complete, verify every key in planned_state.properties against live remote state, and return its stable remote id and full state-safe output. Do not overwrite an unrelated existing object.
 - If request.prior_state is non-null and request.planned_state is non-null: UPDATE the existing object (request.prior_state.id) in place by patching only the configured properties. Never replace/recreate it, and never reset fields omitted from planned_state.properties. Wait for any asynchronous operation to complete, verify every key in planned_state.properties against live remote state, and return the same id and full state-safe output.
 - If request.prior_state is non-null and request.planned_state is null: DELETE the existing object (request.prior_state.id), verify it is gone, and return {"new_state": null, "diagnostics": []}.
+When request.config.properties_wo is present, also apply ALL its fields, even if the readable properties have not changed. Recursively merge them with the readable fields for the remote write, preserving siblings. Confirm the write succeeded but do not require read-back of write-only fields. Never echo them in the response, diagnostics, or cached commands. If absent, do not set or reset them. properties_wo_version is local metadata only.
 The provider projects managed properties directly from new_state.output by exact key path.
 If the remote object cannot converge to planned_state.properties, return an ERROR diagnostic explaining why rather than returning mismatched state with empty diagnostics.
 Response JSON schema:
@@ -144,6 +146,7 @@ Supported placeholders (no bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, 
 	protocol.MethodApplyResourceChange: `Also include a top-level "fast_path" object with only fields for what just succeeded (never guess untested commands):
 {"read_command": [...], "create_command": [...], "update_command": [...], "delete_command": [...], "id_path": "id", "immutable_paths": [...], "known_keys": [...], "notes": "..."}
 - Supported placeholders (no bash/sh, no pipes/redirects): {{id}}, {{parent_id}}, {{kind}}, {{output.<key>}}, {{settings.<key>}}, plus whole-payload JSON placeholders: {{properties_json}} (full properties JSON), {{patch_json}} (update only: changed/added keys), and {{merged_json}} (update only: live remote output deep-merged with planned properties).
+- Write commands are shared across resources of the same kind, with or without write-only inputs. The provider recursively adds request.config.properties_wo, when present, to {{properties_json}}, {{patch_json}} and {{merged_json}} at execution time. Return only general-purpose commands that apply the entire payload, not field-specific commands such as a password reset. Never include literal write-only values in any command or notes.
 - On create: create_command (using {{properties_json}} if a single command creates the object and prints its JSON object), optional id_path (dot-path to the stable ID; defaults to "id"), read_command, immutable_paths, known_keys, and compact notes.
 - On update: update_command (using {{id}}/{{output.<key>}} and {{patch_json}}, {{merged_json}}, or {{properties_json}} if a single command safely updates owned fields without resetting omitted keys), read_command, immutable_paths, known_keys, and compact notes.
 - On delete: delete_command (shell-free argv with {{id}}/{{output.<key>}} that deletes the resource) and optional notes.`,

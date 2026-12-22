@@ -295,7 +295,12 @@ func (b *accBackend) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
 				return
 			}
-			writeJSON(w, http.StatusOK, b.applyDelayedView(id, obj))
+			view := b.applyDelayedView(id, obj)
+			// Writes echo the submitted password, but it is never readable later.
+			if profile, ok := view["profile"].(map[string]any); ok {
+				delete(profile, "password")
+			}
+			writeJSON(w, http.StatusOK, view)
 
 		case http.MethodPut:
 			if r.Header.Get("If-None-Match") == "*" {

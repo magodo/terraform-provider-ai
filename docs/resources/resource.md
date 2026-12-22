@@ -39,6 +39,29 @@ resource "ai_resource" "repo" {
 }
 ```
 
+### Write-only Properties
+
+Increment `properties_wo_version` to apply a new password. Only `properties` is checked for drift.
+
+```terraform
+variable "password" {
+  type      = string
+  sensitive = true
+  ephemeral = true
+}
+
+resource "ai_resource" "account" {
+  kind = "example/account"
+  properties = {
+    name = "demo"
+  }
+  properties_wo = {
+    password = var.password
+  }
+  properties_wo_version = 1
+}
+```
+
 ### Flexible Properties (Opt-In)
 
 ```terraform
@@ -73,6 +96,12 @@ resource "ai_resource" "storage" {
 
 	~> If the value of this attribute changes, Terraform will destroy and recreate the resource.
 - `prompt` (String) Optional per-resource prompt passed to the agent in addition to provider prompt.
+- `properties_wo` (Dynamic, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Write-only fields (Terraform 1.11+), using the same nesting as `properties` without overlapping it. They are applied on create and whenever `properties_wo_version` changes, are never stored in plan or state, and are not checked for drift. The agent (and its model provider) still sees the values.
+
+	-> Ensure that if an attribute is set, also these are set: "[properties_wo_version]".
+- `properties_wo_version` (Int64) Version of `properties_wo`, required with it. Increment it to apply new write-only values. Removing both stops managing them without clearing the remote values.
+
+	-> Ensure that if an attribute is set, also these are set: "[properties_wo]".
 - `timeouts` (Object) Per-operation timeouts for agent calls. When a timeout expires the agent process (and any child tools) is terminated. See [below for nested schema](#nested--timeouts).
 
 ### Read-Only

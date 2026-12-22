@@ -30,12 +30,16 @@ Hosted agents forward this to their model provider. Therefore:
 - Setting values are never written into fast-path cache directory names, but they are still part of every prompt.
 - The agent is instructed to return only state-safe data and never to return credentials, but anything it does return in `output` is stored in Terraform state. Protect state as you would for any provider.
 
+## Write-only properties
+
+`properties_wo` (Terraform 1.11+) is never stored in plan or state, and its paths are removed from `output`. Pass it from an `ephemeral` variable so the source value is not persisted either. It is still sent to the agent (and its model provider) on create and whenever `properties_wo_version` changes, and cached commands receive it in their `{{properties_json}}`, `{{patch_json}}` or `{{merged_json}}` arguments, which are visible to local process inspection. Recipes that contain a write-only value literally are not cached.
+
 ## Logs
 
 - `TF_LOG_PROVIDER=DEBUG` logs agent stderr lines and the complete JSON response (including `output`).
-- `TF_LOG_PROVIDER=TRACE` additionally logs the **full prompt**, including `settings` and state.
+- `TF_LOG_PROVIDER=TRACE` additionally logs the **full prompt**, including `settings`, state, and `properties_wo` values.
 
-Treat provider logs at these levels as potentially containing sensitive data.
+Treat provider logs at these levels as potentially containing sensitive data. Nothing is redacted, including write-only values, and the same applies to agent stderr included in error diagnostics.
 
 ## Fast-path command cache
 

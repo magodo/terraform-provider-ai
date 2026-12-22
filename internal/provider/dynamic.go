@@ -21,8 +21,9 @@ import (
 
 // agentOmittedAttrs lists schema attributes that are local provider settings
 // and are never sent to the agent (and may use custom value types that the
-// dynamic JSON encoder cannot serialize).
-var agentOmittedAttrs = []string{"timeouts"}
+// dynamic JSON encoder cannot serialize). properties_wo is also omitted, and
+// is only added back by invokeApply when its values need to be applied.
+var agentOmittedAttrs = []string{"timeouts", "properties_wo"}
 
 // stripAgentOmittedAttrs removes agentOmittedAttrs from a top-level object
 // value and its object schema type, leaving other values untouched.
@@ -188,8 +189,13 @@ func projectJSON(observed, mask json.RawMessage) json.RawMessage {
 // the ownership mask against propsJSON so shape/casing differences and
 // semantic normalizations are respected while unowned keys can never leak in.
 // When propsJSON is empty/non-object (e.g. fast-path commands), it falls back
-// to projecting directly from outputJSON.
-func decodeObservation(ctx context.Context, currentProps types.Dynamic, mask, propsJSON, outputJSON json.RawMessage) (managed types.Dynamic, fullOutput types.Dynamic, err error) {
+// to projecting directly from outputJSON. Paths in woMask (write-only
+// properties) are removed from outputJSON first, so they never reach state.
+func decodeObservation(ctx context.Context, currentProps types.Dynamic, mask, woMask, propsJSON, outputJSON json.RawMessage) (managed types.Dynamic, fullOutput types.Dynamic, err error) {
+	outputJSON, err = stripWriteOnly(outputJSON, woMask)
+	if err != nil {
+		return types.DynamicNull(), types.DynamicNull(), err
+	}
 	if !protocol.IsJSONObject(outputJSON) {
 		return types.DynamicNull(), types.DynamicNull(), errors.New("new_state.output must be a JSON object")
 	}

@@ -30,6 +30,8 @@ As operations succeed, the agent lazily populates `fast_path` fields:
 
 **Automatic fallback & self-healing:** any fast-path failure (404, expired auth, async delete still in progress, CLI error, or invalid output) falls back to the agent with `fast_path_context.fallback_error`, allowing the agent to inspect live state, recover, and update the cached recipe.
 
+**Write-only properties:** when `properties_wo` is applied, its values are deep-merged into the properties behind `{{properties_json}}`, `{{patch_json}}` and `{{merged_json}}`, so the same `resource.json` recipe serves both ordinary and write-only writes. A recipe containing a write-only value literally is not cached.
+
 ## Trust Model
 
 Cached commands are executed **without the agent reviewing them again**. The shell-free check only rejects executables named like common shells (`sh`, `bash`, `pwsh`, ...); interpreters such as `env`, `python`, or `node` still run arbitrary code, and `{{output.*}}` values come from remote data and are passed as whole arguments (a value starting with `-` may be parsed as a flag). The cache is a performance feature, not a sandbox: see the user-facing [Security Considerations](../docs/guides/security.md) guide.

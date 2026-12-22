@@ -22,14 +22,16 @@ func TestEncodeResourceValueWithUnknowns(t *testing.T) {
 		},
 	}
 	raw := tftypes.NewValue(tfType, map[string]tftypes.Value{
-		"id":                  tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
-		"parent_id":           tftypes.NewValue(tftypes.String, "/subscriptions/sub-1"),
-		"kind":                tftypes.NewValue(tftypes.String, "demo/item"),
-		"output":              tftypes.NewValue(tftypes.DynamicPseudoType, tftypes.UnknownValue),
-		"prompt":              tftypes.NewValue(tftypes.String, nil),
-		"fast_path":           tftypes.NewValue(tftypes.Bool, nil),
-		"flexible_properties": tftypes.NewValue(tftypes.Bool, nil),
-		"timeouts":            tftypes.NewValue(tfType.(tftypes.Object).AttributeTypes["timeouts"], nil),
+		"id":                    tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+		"parent_id":             tftypes.NewValue(tftypes.String, "/subscriptions/sub-1"),
+		"kind":                  tftypes.NewValue(tftypes.String, "demo/item"),
+		"output":                tftypes.NewValue(tftypes.DynamicPseudoType, tftypes.UnknownValue),
+		"prompt":                tftypes.NewValue(tftypes.String, nil),
+		"fast_path":             tftypes.NewValue(tftypes.Bool, nil),
+		"flexible_properties":   tftypes.NewValue(tftypes.Bool, nil),
+		"timeouts":              tftypes.NewValue(tfType.(tftypes.Object).AttributeTypes["timeouts"], nil),
+		"properties_wo":         tftypes.NewValue(tftypes.DynamicPseudoType, nil),
+		"properties_wo_version": tftypes.NewValue(tftypes.Number, nil),
 		"properties": tftypes.NewValue(propsType, map[string]tftypes.Value{
 			"name":     tftypes.NewValue(tftypes.String, "docs"),
 			"endpoint": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
@@ -101,7 +103,7 @@ func TestManagedProjectionAndDrift(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			managed, output, err := decodeObservation(ctx, desired, mask, nil, []byte(tt.remoteJSON))
+			managed, output, err := decodeObservation(ctx, desired, mask, nil, nil, []byte(tt.remoteJSON))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,7 +137,7 @@ func TestDecodeObservationUsesAgentPropertiesWithOwnershipMask(t *testing.T) {
 	// Agent maps live values into user's schema and accidentally includes an extra unowned key.
 	agentProps := []byte(`{"name":"vnet-1","location":"eastus","address_space":{"address_prefixes":["10.0.0.0/16"],"extra":"ignored"},"unowned":123}`)
 
-	managed, fullOutput, err := decodeObservation(ctx, desired, mask, agentProps, rawOutput)
+	managed, fullOutput, err := decodeObservation(ctx, desired, mask, nil, agentProps, rawOutput)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +152,7 @@ func TestDecodeObservationUsesAgentPropertiesWithOwnershipMask(t *testing.T) {
 
 	// Real drift reported via agentProps is preserved.
 	driftedProps := []byte(`{"name":"vnet-1","location":"westus","address_space":{"address_prefixes":["10.0.0.0/16"]}}`)
-	managedDrift, _, err := decodeObservation(ctx, desired, mask, driftedProps, rawOutput)
+	managedDrift, _, err := decodeObservation(ctx, desired, mask, nil, driftedProps, rawOutput)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,6 +172,7 @@ func TestEncodeResourceValueOmitsTimeoutsWithoutMutatingInput(t *testing.T) {
 		vals[name] = tftypes.NewValue(typ, nil)
 	}
 	vals["id"] = tftypes.NewValue(tftypes.String, "obj/1")
+	vals["properties_wo"] = tftypes.NewValue(tftypes.Object{AttributeTypes: map[string]tftypes.Type{"password": tftypes.String}}, map[string]tftypes.Value{"password": tftypes.NewValue(tftypes.String, "never-sent")})
 	vals["timeouts"] = tftypes.NewValue(tfType.AttributeTypes["timeouts"], map[string]tftypes.Value{
 		"create": tftypes.NewValue(tftypes.String, "45m"),
 		"read":   tftypes.NewValue(tftypes.String, nil),
@@ -182,6 +185,9 @@ func TestEncodeResourceValueOmitsTimeoutsWithoutMutatingInput(t *testing.T) {
 	encoded, _, err := encodeResourceValue(ctx, raw, schemaType)
 	if err != nil {
 		t.Fatalf("encode: %v", err)
+	}
+	if strings.Contains(string(encoded), `"properties_wo"`) || strings.Contains(string(encoded), "never-sent") {
+		t.Fatalf("expected properties_wo omitted from agent payload, got %s", encoded)
 	}
 	if strings.Contains(string(encoded), "timeouts") || strings.Contains(string(encoded), "45m") {
 		t.Fatalf("expected timeouts omitted from agent payload, got %s", encoded)

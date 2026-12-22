@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
+	"github.com/hashicorp/terraform-plugin-framework-validators/dynamicvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -18,6 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
@@ -62,15 +65,17 @@ type aiResource struct {
 }
 
 type resourceModel struct {
-	ID                 types.String   `tfsdk:"id"`
-	ParentID           types.String   `tfsdk:"parent_id"`
-	Kind               types.String   `tfsdk:"kind"`
-	Properties         types.Dynamic  `tfsdk:"properties"`
-	Output             types.Dynamic  `tfsdk:"output"`
-	Prompt             types.String   `tfsdk:"prompt"`
-	FastPath           types.Bool     `tfsdk:"fast_path"`
-	FlexibleProperties types.Bool     `tfsdk:"flexible_properties"`
-	Timeouts           timeouts.Value `tfsdk:"timeouts"`
+	ID                  types.String   `tfsdk:"id"`
+	ParentID            types.String   `tfsdk:"parent_id"`
+	Kind                types.String   `tfsdk:"kind"`
+	Properties          types.Dynamic  `tfsdk:"properties"`
+	PropertiesWO        types.Dynamic  `tfsdk:"properties_wo"`
+	PropertiesWOVersion types.Int64    `tfsdk:"properties_wo_version"`
+	Output              types.Dynamic  `tfsdk:"output"`
+	Prompt              types.String   `tfsdk:"prompt"`
+	FastPath            types.Bool     `tfsdk:"fast_path"`
+	FlexibleProperties  types.Bool     `tfsdk:"flexible_properties"`
+	Timeouts            timeouts.Value `tfsdk:"timeouts"`
 }
 
 func aiResourceSchema() schema.Schema {
@@ -105,6 +110,22 @@ func aiResourceSchema() schema.Schema {
 			"properties": schema.DynamicAttribute{
 				Required:    true,
 				Description: "Desired values of the fields Terraform manages. Removing a key relinquishes ownership without resetting the remote value.",
+			},
+			"properties_wo": schema.DynamicAttribute{
+				Optional:            true,
+				Sensitive:           true,
+				WriteOnly:           true,
+				MarkdownDescription: "Write-only fields (Terraform 1.11+), using the same nesting as `properties` without overlapping it. They are applied on create and whenever `properties_wo_version` changes, are never stored in plan or state, and are not checked for drift. The agent (and its model provider) still sees the values.",
+				Validators: []validator.Dynamic{
+					dynamicvalidator.AlsoRequires(path.MatchRoot("properties_wo_version")),
+				},
+			},
+			"properties_wo_version": schema.Int64Attribute{
+				Optional:            true,
+				MarkdownDescription: "Version of `properties_wo`, required with it. Increment it to apply new write-only values. Removing both stops managing them without clearing the remote values.",
+				Validators: []validator.Int64{
+					int64validator.AlsoRequires(path.MatchRoot("properties_wo")),
+				},
 			},
 			"output": schema.DynamicAttribute{
 				Computed:    true,
@@ -227,6 +248,28 @@ resource "ai_resource" "repo" {
 `,
 			},
 			{
+				Header:      "Write-only Properties",
+				Description: "Increment `properties_wo_version` to apply a new password. Only `properties` is checked for drift.",
+				HCL: `
+variable "password" {
+  type      = string
+  sensitive = true
+  ephemeral = true
+}
+
+resource "ai_resource" "account" {
+  kind = "example/account"
+  properties = {
+    name = "demo"
+  }
+  properties_wo = {
+    password = var.password
+  }
+  properties_wo_version = 1
+}
+`,
+			},
+			{
 				Header: "Flexible Properties (Opt-In)",
 				HCL: `
 resource "ai_resource" "storage" {
@@ -304,6 +347,7 @@ func (r *aiResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 func (r *aiResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var props types.Dynamic
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("properties"), &props)...)
+	writeOnlyProperties(ctx, req.Config, props, false, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -493,6 +537,8 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 	resp.Diagnostics.Append(diags...)
 	importedFlag, idiags := req.Private.GetKey(ctx, privateImportedKey)
 	resp.Diagnostics.Append(idiags...)
+	woMask, wdiags := req.Private.GetKey(ctx, privateWriteOnlyMaskKey)
+	resp.Diagnostics.Append(wdiags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -533,7 +579,7 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 	var fallbackErr string
 	if fpEnabled {
 		var handled bool
-		fallbackErr, handled = r.tryFastPathRead(ctx, &state, mask)
+		fallbackErr, handled = r.tryFastPathRead(ctx, &state, mask, woMask)
 		if handled {
 			resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 			setCanonicalIdentity(ctx, resp.Identity, state, &resp.Diagnostics)
@@ -592,7 +638,7 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		return
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, state.Properties, mask, optionalAgentProps(requireAgentProps, rs.Properties), rs.Output)
+	managed, fullOutput, err := decodeObservation(ctx, state.Properties, mask, woMask, optionalAgentProps(requireAgentProps, rs.Properties), rs.Output)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ReadResource output", err.Error())
 		return
@@ -646,7 +692,7 @@ func (r *aiResource) tryFastPathPlan(ctx context.Context, hasPrior bool, prior, 
 	return reqReplace, true
 }
 
-func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, mask json.RawMessage) (fallbackErr string, handled bool) {
+func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, mask, woMask json.RawMessage) (fallbackErr string, handled bool) {
 	if r.cfg == nil || !r.cfg.fastPathEnabled(state.FastPath) {
 		return "", false
 	}
@@ -679,7 +725,7 @@ func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, 
 		return fmt.Sprintf("cached read_command %v failed: %s", entry.ReadCommand, err.Error()), false
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, state.Properties, mask, nil, outputJSON)
+	managed, fullOutput, err := decodeObservation(ctx, state.Properties, mask, woMask, nil, outputJSON)
 	if err != nil {
 		tflog.Debug(ctx, "Fast-path ReadResource decode failed; falling back to agent", map[string]any{
 			"kind":        kind,
@@ -699,7 +745,7 @@ func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, 
 	return "", true
 }
 
-func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel, mask json.RawMessage) (created resourceModel, fallbackErr string, handled bool) {
+func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel, mask json.RawMessage, wo writeOnlyInput) (created resourceModel, fallbackErr string, handled bool) {
 	if r.cfg == nil || !r.cfg.fastPathEnabled(plan.FastPath) {
 		return resourceModel{}, "", false
 	}
@@ -721,6 +767,11 @@ func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel,
 
 	start := time.Now()
 	vars := buildFastPathVars(plan, pctx)
+	if wo.values != nil {
+		if vars.Properties, err = mergeWriteOnly(vars.Properties, wo.values); err != nil {
+			return resourceModel{}, "", false
+		}
+	}
 	id, outputJSON, err := runFastPathCreate(ctx, entry, vars)
 	if err != nil {
 		tflog.Debug(ctx, "Fast-path Create fallback to agent", map[string]any{
@@ -732,12 +783,12 @@ func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel,
 		return resourceModel{}, fmt.Sprintf("cached create_command %v failed: %s", entry.CreateCommand, err.Error()), false
 	}
 
-	managed, fullOutput, decErr := decodeObservation(ctx, plan.Properties, mask, nil, outputJSON)
+	managed, fullOutput, decErr := decodeObservation(ctx, plan.Properties, mask, wo.mask, nil, outputJSON)
 	if (decErr != nil || !managed.Equal(plan.Properties)) && len(entry.ReadCommand) > 0 {
 		vars.ID = id
 		vars.Output = outputJSON
 		if readOut, rerr := runFastPathRead(ctx, entry.ReadCommand, vars); rerr == nil {
-			managed, fullOutput, decErr = decodeObservation(ctx, plan.Properties, mask, nil, readOut)
+			managed, fullOutput, decErr = decodeObservation(ctx, plan.Properties, mask, wo.mask, nil, readOut)
 		}
 	}
 	if decErr != nil || !managed.Equal(plan.Properties) {
@@ -761,19 +812,20 @@ func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel,
 		"duration_ms": time.Since(start).Milliseconds(),
 	})
 	return resourceModel{
-		ID:                 types.StringValue(id),
-		ParentID:           plan.ParentID,
-		Kind:               plan.Kind,
-		Properties:         managed,
-		Output:             fullOutput,
-		Prompt:             plan.Prompt,
-		FastPath:           plan.FastPath,
-		FlexibleProperties: plan.FlexibleProperties,
-		Timeouts:           plan.Timeouts,
+		ID:                  types.StringValue(id),
+		ParentID:            plan.ParentID,
+		Kind:                plan.Kind,
+		Properties:          managed,
+		Output:              fullOutput,
+		Prompt:              plan.Prompt,
+		FastPath:            plan.FastPath,
+		FlexibleProperties:  plan.FlexibleProperties,
+		PropertiesWOVersion: plan.PropertiesWOVersion,
+		Timeouts:            plan.Timeouts,
 	}, "", true
 }
 
-func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourceModel, mask json.RawMessage) (updated resourceModel, fallbackErr string, handled bool) {
+func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourceModel, mask json.RawMessage, wo writeOnlyInput) (updated resourceModel, fallbackErr string, handled bool) {
 	if r.cfg == nil || !r.cfg.fastPathEnabled(plan.FastPath) {
 		return resourceModel{}, "", false
 	}
@@ -796,6 +848,11 @@ func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourc
 
 	start := time.Now()
 	vars := buildFastPathVars(plan, pctx)
+	if wo.values != nil {
+		if vars.Properties, err = mergeWriteOnly(vars.Properties, wo.values); err != nil {
+			return resourceModel{}, "", false
+		}
+	}
 	vars.ID = prior.ID.ValueString()
 	vars.PriorProperties, _ = dynamic.ToJSON(prior.Properties)
 	vars.Output, _ = dynamic.ToJSON(prior.Output)
@@ -811,10 +868,10 @@ func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourc
 		return resourceModel{}, fmt.Sprintf("cached update_command %v failed: %s", entry.UpdateCommand, err.Error()), false
 	}
 
-	managed, fullOutput, decErr := decodeObservation(ctx, plan.Properties, mask, nil, outputJSON)
+	managed, fullOutput, decErr := decodeObservation(ctx, plan.Properties, mask, wo.mask, nil, outputJSON)
 	if (decErr != nil || !managed.Equal(plan.Properties)) && len(entry.ReadCommand) > 0 {
 		if readOut, rerr := runFastPathRead(ctx, entry.ReadCommand, vars); rerr == nil {
-			managed, fullOutput, decErr = decodeObservation(ctx, plan.Properties, mask, nil, readOut)
+			managed, fullOutput, decErr = decodeObservation(ctx, plan.Properties, mask, wo.mask, nil, readOut)
 		}
 	}
 	if decErr != nil || !managed.Equal(plan.Properties) {
@@ -838,15 +895,16 @@ func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourc
 		"duration_ms": time.Since(start).Milliseconds(),
 	})
 	return resourceModel{
-		ID:                 prior.ID,
-		ParentID:           plan.ParentID,
-		Kind:               plan.Kind,
-		Properties:         managed,
-		Output:             fullOutput,
-		Prompt:             plan.Prompt,
-		FastPath:           plan.FastPath,
-		FlexibleProperties: plan.FlexibleProperties,
-		Timeouts:           plan.Timeouts,
+		ID:                  prior.ID,
+		ParentID:            plan.ParentID,
+		Kind:                plan.Kind,
+		Properties:          managed,
+		Output:              fullOutput,
+		Prompt:              plan.Prompt,
+		FastPath:            plan.FastPath,
+		FlexibleProperties:  plan.FlexibleProperties,
+		PropertiesWOVersion: plan.PropertiesWOVersion,
+		Timeouts:            plan.Timeouts,
 	}, "", true
 }
 
@@ -914,13 +972,19 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		return
 	}
 
+	wo := writeOnlyProperties(ctx, req.Config, plan.Properties, true, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateWriteOnlyMaskKey, wo.mask)...)
+
 	fpEnabled := r.cfg.fastPathEnabled(plan.FastPath)
 	flexEnabled := r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties)
 	var fallbackErr string
 	if fpEnabled {
 		var created resourceModel
 		var handled bool
-		created, fallbackErr, handled = r.tryFastPathCreate(ctx, &plan, mask)
+		created, fallbackErr, handled = r.tryFastPathCreate(ctx, &plan, mask, wo)
 		if handled {
 			resp.Diagnostics.Append(resp.State.Set(ctx, &created)...)
 			setCanonicalIdentity(ctx, resp.Identity, created, &resp.Diagnostics)
@@ -929,7 +993,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		}
 	}
 
-	agentResp, ok := r.invokeApply(ctx, tftypes.Value{}, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, fallbackErr, "", &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, tftypes.Value{}, req.Plan.Raw, req.Config.Raw, wo.values, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, fallbackErr, "", &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -940,20 +1004,21 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		return
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, optionalAgentProps(flexEnabled, rs.Properties), rs.Output)
+	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, wo.mask, optionalAgentProps(flexEnabled, rs.Properties), rs.Output)
 	if err != nil {
 		// Record the newly created ID even if output decoding failed so a retry
 		// does not create a duplicate remote object.
 		partial := resourceModel{
-			ID:                 types.StringValue(rs.ID),
-			ParentID:           plan.ParentID,
-			Kind:               plan.Kind,
-			Properties:         plan.Properties,
-			Output:             types.DynamicNull(),
-			Prompt:             plan.Prompt,
-			FastPath:           plan.FastPath,
-			FlexibleProperties: plan.FlexibleProperties,
-			Timeouts:           plan.Timeouts,
+			ID:                  types.StringValue(rs.ID),
+			ParentID:            plan.ParentID,
+			Kind:                plan.Kind,
+			Properties:          plan.Properties,
+			Output:              types.DynamicNull(),
+			Prompt:              plan.Prompt,
+			FastPath:            plan.FastPath,
+			FlexibleProperties:  plan.FlexibleProperties,
+			PropertiesWOVersion: plan.PropertiesWOVersion,
+			Timeouts:            plan.Timeouts,
 		}
 		resp.Diagnostics.Append(resp.State.Set(ctx, &partial)...)
 		setCanonicalIdentity(ctx, resp.Identity, partial, &resp.Diagnostics)
@@ -963,15 +1028,16 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 	}
 
 	newState := resourceModel{
-		ID:                 types.StringValue(rs.ID),
-		ParentID:           plan.ParentID,
-		Kind:               plan.Kind,
-		Properties:         managed,
-		Output:             fullOutput,
-		Prompt:             plan.Prompt,
-		FastPath:           plan.FastPath,
-		FlexibleProperties: plan.FlexibleProperties,
-		Timeouts:           plan.Timeouts,
+		ID:                  types.StringValue(rs.ID),
+		ParentID:            plan.ParentID,
+		Kind:                plan.Kind,
+		Properties:          managed,
+		Output:              fullOutput,
+		Prompt:              plan.Prompt,
+		FastPath:            plan.FastPath,
+		FlexibleProperties:  plan.FlexibleProperties,
+		PropertiesWOVersion: plan.PropertiesWOVersion,
+		Timeouts:            plan.Timeouts,
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &newState)...)
 	setCanonicalIdentity(ctx, resp.Identity, newState, &resp.Diagnostics)
@@ -984,7 +1050,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 			"id":       rs.ID,
 			"mismatch": mismatch,
 		})
-		if reconciled, recResp, ok := r.reconcileApply(ctx, resp.State.Raw, req.Plan.Raw, req.Config.Raw, &plan, rs.ID, mask, fpEnabled, flexEnabled, mismatch, &resp.Diagnostics); ok {
+		if reconciled, recResp, ok := r.reconcileApply(ctx, resp.State.Raw, req.Plan.Raw, req.Config.Raw, &plan, rs.ID, mask, wo, fpEnabled, flexEnabled, mismatch, &resp.Diagnostics); ok {
 			newState = reconciled
 			agentResp = recResp
 			managed = reconciled.Properties
@@ -1004,7 +1070,8 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 		return
 	}
 
-	if fpEnabled {
+	// Do not cache a recipe that embeds a literal write-only value.
+	if fpEnabled && !fastPathLeaksWriteOnly(wo.values, agentResp.FastPath) {
 		propsJSON, _ := dynamic.ToJSON(plan.Properties)
 		r.cacheFastPath(ctx, plan.Kind.ValueString(), plan.Prompt.ValueString(), agentResp.FastPath, propsJSON)
 	}
@@ -1035,21 +1102,32 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		return
 	}
 
+	// Write-only values are only applied when properties_wo_version changes.
+	wo := writeOnlyProperties(ctx, req.Config, plan.Properties, true, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if plan.PropertiesWOVersion.Equal(prior.PropertiesWOVersion) {
+		wo.values = nil
+	}
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateWriteOnlyMaskKey, wo.mask)...)
+
 	// If the user only removed keys from properties (relinquished ownership),
 	// adopted imported properties that already match the observed output, or
 	// flipped local toggles (prompt/fast_path/flexible_properties), update
 	// Terraform state and mask without issuing any remote write.
-	if matchesObservedOutput(ctx, plan.Properties, prior.Output) || plan.Properties.Equal(prior.Properties) {
+	if wo.values == nil && (matchesObservedOutput(ctx, plan.Properties, prior.Output) || plan.Properties.Equal(prior.Properties)) {
 		updated := resourceModel{
-			ID:                 prior.ID,
-			ParentID:           plan.ParentID,
-			Kind:               plan.Kind,
-			Properties:         plan.Properties,
-			Output:             prior.Output,
-			Prompt:             plan.Prompt,
-			FastPath:           plan.FastPath,
-			FlexibleProperties: plan.FlexibleProperties,
-			Timeouts:           plan.Timeouts,
+			ID:                  prior.ID,
+			ParentID:            plan.ParentID,
+			Kind:                plan.Kind,
+			Properties:          plan.Properties,
+			Output:              prior.Output,
+			Prompt:              plan.Prompt,
+			FastPath:            plan.FastPath,
+			FlexibleProperties:  plan.FlexibleProperties,
+			PropertiesWOVersion: plan.PropertiesWOVersion,
+			Timeouts:            plan.Timeouts,
 		}
 		resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
 		setCanonicalIdentity(ctx, resp.Identity, updated, &resp.Diagnostics)
@@ -1063,7 +1141,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 	if fpEnabled {
 		var fastUpdated resourceModel
 		var handled bool
-		fastUpdated, fallbackErr, handled = r.tryFastPathUpdate(ctx, &prior, &plan, mask)
+		fastUpdated, fallbackErr, handled = r.tryFastPathUpdate(ctx, &prior, &plan, mask, wo)
 		if handled {
 			resp.Diagnostics.Append(resp.State.Set(ctx, &fastUpdated)...)
 			setCanonicalIdentity(ctx, resp.Identity, fastUpdated, &resp.Diagnostics)
@@ -1072,7 +1150,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		}
 	}
 
-	agentResp, ok := r.invokeApply(ctx, req.State.Raw, req.Plan.Raw, req.Config.Raw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, fallbackErr, "", &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, req.State.Raw, req.Plan.Raw, req.Config.Raw, wo.values, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, fallbackErr, "", &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -1083,22 +1161,23 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		return
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, optionalAgentProps(flexEnabled, rs.Properties), rs.Output)
+	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, wo.mask, optionalAgentProps(flexEnabled, rs.Properties), rs.Output)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ApplyResourceChange output", err.Error())
 		return
 	}
 
 	updated := resourceModel{
-		ID:                 types.StringValue(rs.ID),
-		ParentID:           plan.ParentID,
-		Kind:               plan.Kind,
-		Properties:         managed,
-		Output:             fullOutput,
-		Prompt:             plan.Prompt,
-		FastPath:           plan.FastPath,
-		FlexibleProperties: plan.FlexibleProperties,
-		Timeouts:           plan.Timeouts,
+		ID:                  types.StringValue(rs.ID),
+		ParentID:            plan.ParentID,
+		Kind:                plan.Kind,
+		Properties:          managed,
+		Output:              fullOutput,
+		Prompt:              plan.Prompt,
+		FastPath:            plan.FastPath,
+		FlexibleProperties:  plan.FlexibleProperties,
+		PropertiesWOVersion: plan.PropertiesWOVersion,
+		Timeouts:            plan.Timeouts,
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
 	setCanonicalIdentity(ctx, resp.Identity, updated, &resp.Diagnostics)
@@ -1111,7 +1190,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 			"id":       rs.ID,
 			"mismatch": mismatch,
 		})
-		if reconciled, recResp, ok := r.reconcileApply(ctx, resp.State.Raw, req.Plan.Raw, req.Config.Raw, &plan, rs.ID, mask, fpEnabled, flexEnabled, mismatch, &resp.Diagnostics); ok {
+		if reconciled, recResp, ok := r.reconcileApply(ctx, resp.State.Raw, req.Plan.Raw, req.Config.Raw, &plan, rs.ID, mask, wo, fpEnabled, flexEnabled, mismatch, &resp.Diagnostics); ok {
 			updated = reconciled
 			agentResp = recResp
 			managed = reconciled.Properties
@@ -1131,7 +1210,8 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		return
 	}
 
-	if fpEnabled {
+	// Do not cache a recipe that embeds a literal write-only value.
+	if fpEnabled && !fastPathLeaksWriteOnly(wo.values, agentResp.FastPath) {
 		propsJSON, _ := dynamic.ToJSON(plan.Properties)
 		r.cacheFastPath(ctx, plan.Kind.ValueString(), plan.Prompt.ValueString(), agentResp.FastPath, propsJSON)
 	}
@@ -1143,6 +1223,7 @@ func (r *aiResource) reconcileApply(
 	plan *resourceModel,
 	existingID string,
 	mask json.RawMessage,
+	wo writeOnlyInput,
 	fpEnabled, flexEnabled bool,
 	mismatch string,
 	diags *diag.Diagnostics,
@@ -1153,7 +1234,8 @@ func (r *aiResource) reconcileApply(
 		existingID, mismatch,
 	)
 
-	recResp, ok := r.invokeApply(ctx, observedStateRaw, plannedRaw, configRaw, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, "", feedback, diags)
+	// Never replay the write-only values; only reconcile readable properties.
+	recResp, ok := r.invokeApply(ctx, observedStateRaw, plannedRaw, configRaw, nil, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, "", feedback, diags)
 	if !ok {
 		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false
 	}
@@ -1164,22 +1246,23 @@ func (r *aiResource) reconcileApply(
 		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false
 	}
 
-	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, optionalAgentProps(flexEnabled, rs.Properties), rs.Output)
+	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, wo.mask, optionalAgentProps(flexEnabled, rs.Properties), rs.Output)
 	if err != nil {
 		diags.AddError("Invalid reconciliation output", err.Error())
 		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false
 	}
 
 	return resourceModel{
-		ID:                 types.StringValue(rs.ID),
-		ParentID:           plan.ParentID,
-		Kind:               plan.Kind,
-		Properties:         managed,
-		Output:             fullOutput,
-		Prompt:             plan.Prompt,
-		FastPath:           plan.FastPath,
-		FlexibleProperties: plan.FlexibleProperties,
-		Timeouts:           plan.Timeouts,
+		ID:                  types.StringValue(rs.ID),
+		ParentID:            plan.ParentID,
+		Kind:                plan.Kind,
+		Properties:          managed,
+		Output:              fullOutput,
+		Prompt:              plan.Prompt,
+		FastPath:            plan.FastPath,
+		FlexibleProperties:  plan.FlexibleProperties,
+		PropertiesWOVersion: plan.PropertiesWOVersion,
+		Timeouts:            plan.Timeouts,
 	}, recResp, true
 }
 
@@ -1218,7 +1301,7 @@ func (r *aiResource) Delete(ctx context.Context, req resource.DeleteRequest, res
 		}
 	}
 
-	agentResp, ok := r.invokeApply(ctx, req.State.Raw, tftypes.Value{}, tftypes.Value{}, state.Kind.ValueString(), state.Prompt.ValueString(), fpEnabled, false, fallbackErr, "", &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, req.State.Raw, tftypes.Value{}, tftypes.Value{}, nil, state.Kind.ValueString(), state.Prompt.ValueString(), fpEnabled, false, fallbackErr, "", &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -1239,6 +1322,7 @@ func (r *aiResource) Delete(ctx context.Context, req resource.DeleteRequest, res
 func (r *aiResource) invokeApply(
 	ctx context.Context,
 	priorRaw, plannedRaw, configRaw tftypes.Value,
+	wo json.RawMessage,
 	kind, prompt string,
 	fpEnabled, flexEnabled bool,
 	fallbackErr, feedback string,
@@ -1260,6 +1344,19 @@ func (r *aiResource) invokeApply(
 	if err != nil {
 		diags.AddError("Cannot encode resource config", err.Error())
 		return protocol.ApplyResourceChangeResponse{}, false
+	}
+	// encodeResourceValue omits properties_wo; add it back only when applying it.
+	if wo != nil {
+		config, err := decodeJSONMap(configJSON)
+		if err != nil {
+			diags.AddError("Cannot encode resource config", err.Error())
+			return protocol.ApplyResourceChangeResponse{}, false
+		}
+		config["properties_wo"] = wo
+		if configJSON, err = json.Marshal(config); err != nil {
+			diags.AddError("Cannot encode resource config", err.Error())
+			return protocol.ApplyResourceChangeResponse{}, false
+		}
 	}
 
 	var agentResp protocol.ApplyResourceChangeResponse

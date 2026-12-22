@@ -444,6 +444,9 @@ func mockHandleApply(rawReq json.RawMessage, baseURL, selfExe string, enableFP, 
 	kind := fmt.Sprint(planned["kind"])
 	parentID, _ := planned["parent_id"].(string)
 	remoteBody := mockToRemotePayload(props, flexible)
+	if wo, ok := mockAsMap(req.Config)["properties_wo"].(map[string]any); ok {
+		remoteBody = deepMergeObjects(remoteBody, wo)
+	}
 
 	// CREATE
 	if prior == nil {
