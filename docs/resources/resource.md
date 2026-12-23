@@ -7,7 +7,7 @@ description: |-
 
   Terraform tracks managed keys in `properties` via an ownership mask stored in private state: unmanaged remote fields remain visible in `output` without causing drift, and removing a key from `properties` relinquishes ownership without resetting the remote value.
 
-  By default (`flexible_properties = false`), `properties` is projected strictly from `output` by exact key path. Opting in to `flexible_properties = true` lets the agent map custom key shapes between `properties` and `output` (bypassing raw-output fast-path read/create/update).
+  By default (`flexible_properties = false`), `properties` is projected strictly from `output` by exact key path. Opting in to `flexible_properties = true` lets the agent map custom key shapes between `properties` and `output` (bypassing raw-output fast-path plan/read/create/update).
 
   Supports import both by deterministic `id` string and by `identity` (`id`, `kind`, `parent_id`, and arbitrary `key=value` `attributes`). In both modes, 0 matches, >1 matches, or any ambiguity across kinds or scopes fails with an error. Adopting configured `properties` that already match the imported `output` completes in-place with zero remote writes.
 ---
@@ -18,7 +18,7 @@ A single remote object managed by an AI agent.
 
 Terraform tracks managed keys in `properties` via an ownership mask stored in private state: unmanaged remote fields remain visible in `output` without causing drift, and removing a key from `properties` relinquishes ownership without resetting the remote value.
 
-By default (`flexible_properties = false`), `properties` is projected strictly from `output` by exact key path. Opting in to `flexible_properties = true` lets the agent map custom key shapes between `properties` and `output` (bypassing raw-output fast-path read/create/update).
+By default (`flexible_properties = false`), `properties` is projected strictly from `output` by exact key path. Opting in to `flexible_properties = true` lets the agent map custom key shapes between `properties` and `output` (bypassing raw-output fast-path plan/read/create/update).
 
 Supports import both by deterministic `id` string and by `identity` (`id`, `kind`, `parent_id`, and arbitrary `key=value` `attributes`). In both modes, 0 matches, >1 matches, or any ambiguity across kinds or scopes fails with an error. Adopting configured `properties` that already match the imported `output` completes in-place with zero remote writes.
 

@@ -167,6 +167,10 @@ Supported placeholders (no bash/sh, no pipes/redirects): {{action}}, {{target_id
 }
 
 var flexiblePropertiesInstructions = map[string]string{
+	protocol.MethodPlanResourceChange: `Flexible properties mode is enabled: when request.prior_state is non-null, compare request.proposed_new_state.properties with request.prior_state.properties by meaning, not by text. A value that differs only in formatting or wording but denotes the same remote value (e.g. a different spelling of the same enumeration value) is not a change and never requires replacement. If every difference is of this kind, set "unchanged" to true.
+Required response JSON shape:
+{"requires_replace": [["properties", "..."]], "unchanged": false, "diagnostics": []}`,
+
 	protocol.MethodReadResource: `Flexible properties mode is enabled: you MUST include "properties" inside new_state, mapped from the live remote output using the exact key names and structure of request.current_state.properties. Preserve real remote drift on managed fields (never mask actual differences), while mapping key shapes and semantically equivalent API formatting back to the configured schema.
 Required response JSON shape:
 {"new_state": {"id": "<same id>", "kind": "<same kind>", "properties": {...}, "output": {...}}, "diagnostics": []}`,

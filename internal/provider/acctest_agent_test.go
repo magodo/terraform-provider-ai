@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -160,7 +161,7 @@ func runMockAgent(args []string) int {
 	var out any
 	switch env.Method {
 	case protocol.MethodPlanResourceChange:
-		out = mockHandlePlan(env.Request, enableFP)
+		out = mockHandlePlan(env.Request, enableFP, flexible)
 	case protocol.MethodReadResource:
 		out = mockHandleRead(env.Request, baseURL, selfExe, enableFP, flexible)
 	case protocol.MethodApplyResourceChange:
@@ -312,7 +313,7 @@ func mockImmutablePaths() []protocol.AttributePath {
 	}
 }
 
-func mockHandlePlan(rawReq json.RawMessage, enableFP bool) protocol.PlanResourceChangeResponse {
+func mockHandlePlan(rawReq json.RawMessage, enableFP, flexible bool) protocol.PlanResourceChangeResponse {
 	var req protocol.PlanResourceChangeRequest
 	_ = json.Unmarshal(rawReq, &req)
 
@@ -349,6 +350,12 @@ func mockHandlePlan(rawReq json.RawMessage, enableFP bool) protocol.PlanResource
 	}
 
 	resp := protocol.PlanResourceChangeResponse{RequiresReplace: reqReplace}
+	// In flexible mode, the mock treats values that differ only in letter
+	// case as semantically equivalent.
+	if flexible && prior != nil && len(reqReplace) == 0 {
+		priorProps, _ := prior["properties"].(map[string]any)
+		resp.Unchanged = reflect.DeepEqual(mockFoldCase(priorProps), mockFoldCase(props))
+	}
 	if enableFP {
 		resp.FastPath = &protocol.FastPath{
 			ImmutablePaths: mockImmutablePaths(),
@@ -825,4 +832,24 @@ func mockSliceOfMaps(v any) []map[string]any {
 		}
 	}
 	return out
+}
+
+func mockFoldCase(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, child := range v {
+			out[k] = mockFoldCase(child)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, child := range v {
+			out[i] = mockFoldCase(child)
+		}
+		return out
+	case string:
+		return strings.ToLower(v)
+	}
+	return v
 }

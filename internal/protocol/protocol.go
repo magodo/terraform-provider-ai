@@ -229,8 +229,11 @@ func AppendDiagnostics(dst *diag.Diagnostics, src []Diagnostic) {
 type PlanResourceChangeResponse struct {
 	PlannedState    json.RawMessage `json:"planned_state,omitempty"`
 	RequiresReplace []AttributePath `json:"requires_replace,omitempty"`
-	FastPath        *FastPath       `json:"fast_path,omitempty"`
-	Diagnostics     []Diagnostic    `json:"diagnostics,omitempty"`
+	// Unchanged (flexible_properties only) reports that every difference
+	// between the prior and proposed properties is semantically equivalent.
+	Unchanged   bool         `json:"unchanged,omitempty"`
+	FastPath    *FastPath    `json:"fast_path,omitempty"`
+	Diagnostics []Diagnostic `json:"diagnostics,omitempty"`
 }
 
 // ReadResourceResponse mirrors tfprotov6.ReadResourceResponse.

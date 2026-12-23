@@ -83,7 +83,7 @@ func aiResourceSchema() schema.Schema {
 		Description: "A single remote object managed by an AI agent.",
 		MarkdownDescription: "A single remote object managed by an AI agent.\n\n" +
 			"Terraform tracks managed keys in `properties` via an ownership mask stored in private state: unmanaged remote fields remain visible in `output` without causing drift, and removing a key from `properties` relinquishes ownership without resetting the remote value.\n\n" +
-			"By default (`flexible_properties = false`), `properties` is projected strictly from `output` by exact key path. Opting in to `flexible_properties = true` lets the agent map custom key shapes between `properties` and `output` (bypassing raw-output fast-path read/create/update).\n\n" +
+			"By default (`flexible_properties = false`), `properties` is projected strictly from `output` by exact key path. Opting in to `flexible_properties = true` lets the agent map custom key shapes between `properties` and `output` (bypassing raw-output fast-path plan/read/create/update).\n\n" +
 			"Supports import both by deterministic `id` string and by `identity` (`id`, `kind`, `parent_id`, and arbitrary `key=value` `attributes`). In both modes, 0 matches, >1 matches, or any ambiguity across kinds or scopes fails with an error. Adopting configured `properties` that already match the imported `output` completes in-place with zero remote writes.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -528,6 +528,17 @@ func (r *aiResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 		// for RequiresReplace; use the top-level attribute path.
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root(attrPath[0]))
 	}
+
+	// Terraform accepts the prior value as a plan for a changed configuration
+	// value, treating them as equivalent. Plan it when the agent judges every
+	// difference semantically equivalent, so that no diff is shown. The
+	// framework already marked output unknown for the change; restore it too.
+	// A new properties_wo_version still applies, and may change output.
+	if agentResp.Unchanged && len(resp.RequiresReplace) == 0 && r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties) &&
+		dynamic.IsFullyKnown(plan.Properties) && plan.PropertiesWOVersion.Equal(prior.PropertiesWOVersion) {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("properties"), prior.Properties)...)
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("output"), prior.Output)...)
+	}
 }
 
 func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -658,6 +669,14 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 
 func (r *aiResource) tryFastPathPlan(ctx context.Context, hasPrior bool, prior, plan *resourceModel) (requiresReplace bool, handled bool) {
 	if r.cfg == nil || !r.cfg.fastPathEnabled(plan.FastPath) {
+		return false, false
+	}
+	// The local plan compares values byte-for-byte, so a semantically
+	// equivalent rewording could plan an update or even a replacement.
+	if r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties) {
+		tflog.Info(ctx, "Fast-path PlanResourceChange suppressed because flexible_properties is enabled", map[string]any{
+			"kind": plan.Kind.ValueString(),
+		})
 		return false, false
 	}
 	pctx, err := r.cfg.buildPromptContext()

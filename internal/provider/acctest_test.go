@@ -438,7 +438,18 @@ resource "ai_resource" "storage" {
 					statecheck.ExpectKnownValue("ai_resource.storage", tfjsonpath.New("output").AtMapKey("minimumTlsVersion"), knownvalue.StringExact("TLS1_3")),
 				},
 			},
-			// 4. Out-of-band drift on camelCase remote field is detected and healed.
+			// 4. A semantically equivalent value (letter case, for the mock agent)
+			// plans the prior value, so there is no diff and state keeps "Premium".
+			{
+				Config: strings.Replace(cfgV2, `"Premium"`, `"premium"`, 1),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("ai_resource.storage", tfjsonpath.New("properties").AtMapKey("tier"), knownvalue.StringExact("Premium")),
+				},
+			},
+			// 5. Out-of-band drift on camelCase remote field is detected and healed.
 			{
 				PreConfig: func() {
 					h.backend.MutateOutOfBand("/scopes/prod/storage/st01", map[string]any{"minimumTlsVersion": "TLS1_0"})
