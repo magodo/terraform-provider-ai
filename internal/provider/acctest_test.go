@@ -568,6 +568,86 @@ resource "ai_resource" "two" {
 	})
 }
 
+// TestAccResourceFastPathReadConfirmsDrift checks that drift observed by a
+// cached read is confirmed by the agent: real drift is still planned, while
+// an incomplete or stale cached read does not produce a false diff.
+func TestAccResourceFastPathReadConfirmsDrift(t *testing.T) {
+	h := newAccHarness(t)
+	cfg := h.providerBlock(true, false) + `
+resource "ai_resource" "d" {
+  parent_id = "/scopes/prod"
+  kind      = "drifty"
+  properties = {
+    name  = "d1"
+    color = "blue"
+  }
+}
+`
+	const id = "/scopes/prod/drifty/d1"
+	sawConfirmation := func(_ *terraform.State) error {
+		for _, e := range h.agentCalls() {
+			if e.Method == "ReadResource" && e.HasFallback {
+				return nil
+			}
+		}
+		return fmt.Errorf("expected the agent to confirm the drift seen by the cached read, got %+v", h.agentCalls())
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: accProtoV6ProviderFactories(),
+		CheckDestroy:             accCheckAllDestroyed(h.backend),
+		Steps: []resource.TestStep{
+			// 1. Create: learns read_command.
+			{Config: cfg},
+			// 2. Real drift: confirmed by the agent and healed.
+			{
+				PreConfig: func() {
+					h.resetAgentLog()
+					h.backend.MutateOutOfBand(id, map[string]any{"color": "red"})
+				},
+				Config: cfg,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("ai_resource.d", plancheck.ResourceActionUpdate),
+				}},
+				Check: sawConfirmation,
+			},
+			// 3. False drift: the cached read returns a stale copy, but the
+			//    agent's read matches the state, so there is no diff.
+			{
+				PreConfig: func() {
+					h.resetAgentLog()
+					h.backend.SeedItem("/scopes/prod", "drifty", "d1-stale", map[string]any{"color": "stale"})
+					paths, _ := filepath.Glob(filepath.Join(os.Getenv(fastPathCacheEnv), "*", "drifty", "resource.json"))
+					if len(paths) != 1 {
+						t.Fatalf("expected one cache entry for kind drifty, got %v", paths)
+					}
+					raw, err := os.ReadFile(paths[0])
+					if err != nil {
+						t.Fatal(err)
+					}
+					var entry map[string]any
+					if err := json.Unmarshal(raw, &entry); err != nil {
+						t.Fatal(err)
+					}
+					entry["read_command"] = []string{h.agentPath, "--mock-http", "GET", "{{settings.base_url}}{{id}}-stale"}
+					raw, _ = json.Marshal(entry)
+					if err := os.WriteFile(paths[0], raw, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				},
+				Config: cfg,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectEmptyPlan(),
+				}},
+				Check: func(st *terraform.State) error {
+					h.backend.DeleteOutOfBand(id + "-stale")
+					return sawConfirmation(st)
+				},
+			},
+		},
+	})
+}
+
 // TestAccDataSourcesSingularAndPlural exercises data.ai_resource (by ID, by unique
 // query, 0-match error, >1-match ambiguity error) and data.ai_resources (N matches,
 // 0-match empty array, fast-path read).

@@ -90,10 +90,6 @@ resource "ai_resource" "vm" {
   kind      = "Microsoft.Compute/virtualMachines"
   prompt    = var.vm_prompt
 
-  # A deallocated VM's GET omits OS disk fields such as diskSizeGB. The agent
-  # reads them from the disk resource, while a cached single read cannot.
-  fast_path = false
-
   properties_wo = {
     properties = {
       osProfile = {

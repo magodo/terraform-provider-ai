@@ -90,7 +90,7 @@ resource "ai_resource" "storage" {
 
 ### Optional
 
-- `fast_path` (Boolean) Enable or disable deterministic fast-path caching for this resource (overrides provider fast_path; defaults to false). When enabled, refreshes run a cached read command without agent review. Plans and writes always go through the agent, which receives notes learned from earlier calls.
+- `fast_path` (Boolean) Enable or disable deterministic fast-path caching for this resource (overrides provider fast_path; defaults to false). When enabled, refreshes run a cached read command without agent review, and drift it observes is confirmed by the agent. Plans and writes always go through the agent, which receives notes learned from earlier calls.
 - `flexible_properties` (Boolean) Allow user-defined property naming/structure mapped by the agent via new_state.properties (overrides provider flexible_properties; defaults to false, meaning strict exact-key projection from new_state.output).
 - `parent_id` (String) Optional identifier of the parent scope or container for this object.
 

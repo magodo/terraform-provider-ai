@@ -137,7 +137,7 @@ func aiResourceSchema() schema.Schema {
 			},
 			"fast_path": schema.BoolAttribute{
 				Optional:    true,
-				Description: "Enable or disable deterministic fast-path caching for this resource (overrides provider fast_path; defaults to false). When enabled, refreshes run a cached read command without agent review. Plans and writes always go through the agent, which receives notes learned from earlier calls.",
+				Description: "Enable or disable deterministic fast-path caching for this resource (overrides provider fast_path; defaults to false). When enabled, refreshes run a cached read command without agent review, and drift it observes is confirmed by the agent. Plans and writes always go through the agent, which receives notes learned from earlier calls.",
 			},
 			"flexible_properties": schema.BoolAttribute{
 				Optional:    true,
@@ -698,6 +698,19 @@ func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, 
 			"reason":      err.Error(),
 		})
 		return fmt.Sprintf("cached read_command output decode failed: %s", err.Error()), false
+	}
+
+	// A cached single read can miss fields the agent would fetch elsewhere
+	// (e.g. some APIs omit fields while an object is stopped). Let the agent
+	// confirm any drift instead of reporting it from the cache.
+	if !managed.Equal(state.Properties) {
+		mismatch := describePropertyMismatch(state.Properties, managed)
+		tflog.Debug(ctx, "Fast-path ReadResource observed drift; confirming with agent", map[string]any{
+			"kind":        kind,
+			"duration_ms": time.Since(start).Milliseconds(),
+			"mismatch":    mismatch,
+		})
+		return fmt.Sprintf("cached read_command %v observed managed properties that differ from the prior state, shown as planned (%s). Confirm with a live read, and correct read_command if it misses fields the full read would return.", entry.ReadCommand, mismatch), false
 	}
 
 	state.Properties = managed

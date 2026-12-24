@@ -25,7 +25,7 @@ As operations succeed, the agent lazily populates `fast_path` fields:
 - **`read_command`**: shell-free `argv` template (using `{{id}}`, `{{parent_id}}`, `{{output.<key>}}`, `{{query.<key>}}`, `{{settings.<key>}}`) used to execute `ReadResource` / `ReadDataSource` / the read of `ImportResourceState` directly (~0.2–0.3s, 0 LLM calls). Only exit `0` + valid JSON uses the fast path. A singular data source can also cache `id_path` (default `"id"`) to extract its ID.
 - **`notes`**: compact platform notes (working API version, ID/payload shape, CLI syntax), learned from any operation including writes and actions, and injected via `fast_path_context.cached` on subsequent LLM calls for the same `kind` to skip discovery turns. They are only hints: the agent still decides what to run.
 
-**Automatic fallback & self-healing:** any fast-path read failure (404, expired auth, CLI error, or invalid output) falls back to the agent with `fast_path_context.fallback_error`, allowing the agent to inspect live state, recover, and update the cached recipe.
+**Automatic fallback & self-healing:** any fast-path read failure (404, expired auth, CLI error, or invalid output) falls back to the agent with `fast_path_context.fallback_error`, allowing the agent to inspect live state, recover, and update the cached recipe. A cached `ReadResource` that observes drift in managed properties also falls back, so the agent confirms it: an incomplete cached read (for example, an API that omits fields while an object is stopped) does not report false drift, while real drift costs one agent call.
 
 **Write-only properties:** learned notes that contain a write-only value literally are not cached.
 
