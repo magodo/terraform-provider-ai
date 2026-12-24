@@ -65,8 +65,8 @@ release:
   extra_files:
     - glob: 'terraform-registry-manifest.json'
       name_template: '{{ .ProjectName }}_{{ .Version }}_manifest.json'
-  # If you want to manually examine the release before it is live, uncomment this line:
-  # draft: true
+  # Create the release as a draft so it can be manually examined before it is live.
+  draft: true
 
 changelog:
   disable: true
