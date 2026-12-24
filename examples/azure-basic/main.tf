@@ -85,16 +85,17 @@ resource "ai_resource" "storage" {
 
   # Flexible, flat snake_case schema — no need to mirror ARM's
   # nested `sku.name`, `properties.minimumTlsVersion`, etc.
+  # Values are also not exact following the spec.
   flexible_properties = true
   properties = {
-    name                     = "staiproviderdemo01"
-    location                 = "eastus"
-    sku                      = "Standard_LRS"
-    account_kind             = "StorageV2"
-    access_tier              = "Hot"
-    min_tls_version          = "TLS1_2"
-    https_traffic_only       = true
-    allow_blob_public_access = false
+    name                       = "staiproviderdemo01"
+    location                   = "eastern us"               # Should be eastus
+    sku                        = "Standard zone redundancy" # Should be sku.name = Standard_ZRS
+    kind                       = "storage v2"               # Should be StorageV2
+    access_tier                = "Hot"
+    min_tls_version            = "TLS1_2"
+    https_only                 = true  # Should be supportsHttpsTrafficOnly
+    blob_public_access_enabled = false # Should be allowBlobPublicAccess
     tags = {
       env        = "dev"
       managed_by = "terraform-provider-ai"
