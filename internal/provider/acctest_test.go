@@ -648,6 +648,83 @@ resource "ai_resource" "d" {
 	})
 }
 
+// TestAccSloppyAgentResponses runs a lifecycle with an agent that wraps
+// every response in prose and a code fence and adds unknown keys, as models
+// sometimes do. None of it may fail an operation.
+func TestAccSloppyAgentResponses(t *testing.T) {
+	h := newAccHarness(t)
+	h.agentArgs = append(h.agentArgs, "--sloppy")
+	cfg := func(color string) string {
+		return h.providerBlock(true, false) + fmt.Sprintf(`
+resource "ai_resource" "s" {
+  parent_id = "/scopes/prod"
+  kind      = "widget"
+  properties = {
+    name  = "s1"
+    color = %q
+  }
+}
+
+data "ai_resource" "s" {
+  kind = "widget"
+  id   = ai_resource.s.id
+}
+`, color)
+	}
+	resource.ParallelTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: accProtoV6ProviderFactories(),
+		CheckDestroy:             accCheckAllDestroyed(h.backend),
+		Steps: []resource.TestStep{
+			{Config: cfg("blue")},
+			{
+				Config: cfg("green"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("ai_resource.s", tfjsonpath.New("properties").AtMapKey("color"), knownvalue.StringExact("green")),
+					statecheck.ExpectKnownValue("data.ai_resource.s", tfjsonpath.New("output").AtMapKey("color"), knownvalue.StringExact("green")),
+				},
+			},
+		},
+	})
+}
+
+// TestAccCreateRecordsIDOfRejectedResponse checks that a create whose
+// response is rejected after the object was created does not orphan it: its
+// ID is recorded as tainted, so the next apply replaces it instead of failing
+// on the existing object.
+func TestAccCreateRecordsIDOfRejectedResponse(t *testing.T) {
+	h := newAccHarness(t)
+	h.agentArgs = append(h.agentArgs, "--misspell-create-once", filepath.Join(t.TempDir(), "misspelled"))
+	cfg := h.providerBlock(false, false) + `
+resource "ai_resource" "r" {
+  parent_id = "/scopes/prod"
+  kind      = "widget"
+  properties = {
+    name  = "r1"
+    color = "blue"
+  }
+}
+`
+	resource.ParallelTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: accProtoV6ProviderFactories(),
+		CheckDestroy:             accCheckAllDestroyed(h.backend),
+		Steps: []resource.TestStep{
+			{
+				Config:      cfg,
+				ExpectError: regexp.MustCompile(`which looks like a misspelling of "diagnostics"`),
+			},
+			{
+				Config: cfg,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("ai_resource.r", plancheck.ResourceActionReplace),
+				}},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("ai_resource.r", tfjsonpath.New("id"), knownvalue.StringExact("/scopes/prod/widget/r1")),
+				},
+			},
+		},
+	})
+}
+
 // TestAccDataSourcesSingularAndPlural exercises data.ai_resource (by ID, by unique
 // query, 0-match error, >1-match ambiguity error) and data.ai_resources (N matches,
 // 0-match empty array, fast-path read).

@@ -370,9 +370,7 @@ func parseDataSourceListState(raw json.RawMessage, expectedKind, expectedParentI
 	}
 
 	var ds protocol.DataSourceListState
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&ds); err != nil {
+	if _, err := protocol.DecodeObject(raw, &ds); err != nil {
 		return protocol.DataSourceListState{}, fmt.Errorf("decode state: %w", err)
 	}
 	if ds.Kind != expectedKind {

@@ -1,6 +1,8 @@
 package provider
 
 import (
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -8,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/magodo/terraform-plugin-framework-helper/dynamic"
+	"github.com/magodo/terraform-provider-ai/internal/agent"
 	"github.com/magodo/terraform-provider-ai/internal/protocol"
 )
 
@@ -310,5 +313,31 @@ func TestParseImportResourceState(t *testing.T) {
 	// Conflicting parent_id rejected.
 	if _, err := parseImportResourceState([]byte(`{"id":"obj/1","kind":"demo/doc","parent_id":"parent/2","output":{"name":"a"}}`), "", "demo/doc", "parent/1"); err == nil {
 		t.Fatal("expected error on parent_id mismatch")
+	}
+}
+
+func TestCreatedID(t *testing.T) {
+	invalid := func(output string) error {
+		return &agent.InvalidResponseError{Err: errors.New("rejected"), Output: []byte(output)}
+	}
+	tests := []struct {
+		name     string
+		err      error
+		newState string
+		want     string
+	}{
+		{"rejected response", invalid("Done.\n```json\n{\"new_state\":{\"id\":\"/a\"},\"diagnostic\":[]}\n```"), "", "/a"},
+		{"same id repeated", invalid(`{"new_state":{"id":"/a"}}` + "\n" + `{"new_state":{"id":"/a"},"x":1}`), "", "/a"},
+		{"conflicting ids", invalid(`{"new_state":{"id":"/a"}}` + "\n" + `{"new_state":{"id":"/b"}}`), "", ""},
+		{"no id", invalid(`{"new_state":null}`), "", ""},
+		{"agent error with state", errApplyFailed, `{"id":"/a","kind":"k"}`, "/a"},
+		{"agent error without state", errApplyFailed, `null`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := createdID(tt.err, json.RawMessage(tt.newState)); got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

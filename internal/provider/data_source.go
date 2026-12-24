@@ -435,9 +435,7 @@ func parseDataSourceState(raw json.RawMessage, expectedKind, expectedParentID, e
 	}
 
 	var ds protocol.DataSourceState
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&ds); err != nil {
+	if _, err := protocol.DecodeObject(raw, &ds); err != nil {
 		return protocol.DataSourceState{}, fmt.Errorf("decode state: %w", err)
 	}
 	if strings.TrimSpace(ds.ID) == "" {

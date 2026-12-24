@@ -1,11 +1,11 @@
 package provider
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -762,37 +762,23 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 	fpEnabled := r.cfg.fastPathEnabled(plan.FastPath)
 	flexEnabled := r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties)
 
-	agentResp, ok := r.invokeApply(ctx, tftypes.Value{}, req.Plan.Raw, req.Config.Raw, wo.values, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, "", &resp.Diagnostics)
-	if !ok {
+	agentResp, err := r.invokeApply(ctx, tftypes.Value{}, req.Plan.Raw, req.Config.Raw, wo.values, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, "", &resp.Diagnostics)
+	if err != nil {
+		r.recordCreatedID(ctx, resp, &plan, mask, createdID(err, agentResp.NewState))
 		return
 	}
 
 	rs, err := parseResourceState(agentResp.NewState, plan.Kind.ValueString(), plan.ParentID.ValueString(), "", flexEnabled)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid ApplyResourceChange response", err.Error())
+		r.recordCreatedID(ctx, resp, &plan, mask, createdID(nil, agentResp.NewState))
 		return
 	}
 
 	managed, fullOutput, err := decodeObservation(ctx, plan.Properties, mask, wo.mask, optionalAgentProps(flexEnabled, rs.Properties), rs.Output)
 	if err != nil {
-		// Record the newly created ID even if output decoding failed so a retry
-		// does not create a duplicate remote object.
-		partial := resourceModel{
-			ID:                  types.StringValue(rs.ID),
-			ParentID:            plan.ParentID,
-			Kind:                plan.Kind,
-			Properties:          plan.Properties,
-			Output:              types.DynamicNull(),
-			Prompt:              plan.Prompt,
-			FastPath:            plan.FastPath,
-			FlexibleProperties:  plan.FlexibleProperties,
-			PropertiesWOVersion: plan.PropertiesWOVersion,
-			Timeouts:            plan.Timeouts,
-		}
-		resp.Diagnostics.Append(resp.State.Set(ctx, &partial)...)
-		setCanonicalIdentity(ctx, resp.Identity, partial, &resp.Diagnostics)
-		resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
 		resp.Diagnostics.AddError("Invalid ApplyResourceChange output", err.Error())
+		r.recordCreatedID(ctx, resp, &plan, mask, rs.ID)
 		return
 	}
 
@@ -906,8 +892,8 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 	fpEnabled := r.cfg.fastPathEnabled(plan.FastPath)
 	flexEnabled := r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties)
 
-	agentResp, ok := r.invokeApply(ctx, req.State.Raw, req.Plan.Raw, req.Config.Raw, wo.values, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, "", &resp.Diagnostics)
-	if !ok {
+	agentResp, err := r.invokeApply(ctx, req.State.Raw, req.Plan.Raw, req.Config.Raw, wo.values, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, "", &resp.Diagnostics)
+	if err != nil {
 		return
 	}
 
@@ -990,8 +976,8 @@ func (r *aiResource) reconcileApply(
 	)
 
 	// Never replay the write-only values; only reconcile readable properties.
-	recResp, ok := r.invokeApply(ctx, observedStateRaw, plannedRaw, configRaw, nil, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, feedback, diags)
-	if !ok {
+	recResp, err := r.invokeApply(ctx, observedStateRaw, plannedRaw, configRaw, nil, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, feedback, diags)
+	if err != nil {
 		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false
 	}
 
@@ -1048,8 +1034,8 @@ func (r *aiResource) Delete(ctx context.Context, req resource.DeleteRequest, res
 
 	fpEnabled := r.cfg.fastPathEnabled(state.FastPath)
 
-	agentResp, ok := r.invokeApply(ctx, req.State.Raw, tftypes.Value{}, tftypes.Value{}, nil, state.Kind.ValueString(), state.Prompt.ValueString(), fpEnabled, false, "", &resp.Diagnostics)
-	if !ok {
+	agentResp, err := r.invokeApply(ctx, req.State.Raw, tftypes.Value{}, tftypes.Value{}, nil, state.Kind.ValueString(), state.Prompt.ValueString(), fpEnabled, false, "", &resp.Diagnostics)
+	if err != nil {
 		return
 	}
 
@@ -1066,6 +1052,71 @@ func (r *aiResource) Delete(ctx context.Context, req resource.DeleteRequest, res
 	}
 }
 
+// recordCreatedID records the ID of an object the agent reported creating,
+// even though the create failed, so that it is not orphaned: Terraform keeps
+// tracking it as tainted, and replaces it on the next apply.
+func (r *aiResource) recordCreatedID(ctx context.Context, resp *resource.CreateResponse, plan *resourceModel, mask json.RawMessage, id string) {
+	if strings.TrimSpace(id) == "" {
+		return
+	}
+	partial := resourceModel{
+		ID:                  types.StringValue(id),
+		ParentID:            plan.ParentID,
+		Kind:                plan.Kind,
+		Properties:          plan.Properties,
+		Output:              types.DynamicNull(),
+		Prompt:              plan.Prompt,
+		FastPath:            plan.FastPath,
+		FlexibleProperties:  plan.FlexibleProperties,
+		PropertiesWOVersion: plan.PropertiesWOVersion,
+		Timeouts:            plan.Timeouts,
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &partial)...)
+	setCanonicalIdentity(ctx, resp.Identity, partial, &resp.Diagnostics)
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
+	resp.Diagnostics.AddWarning(
+		"Created object recorded in state",
+		fmt.Sprintf("The create failed, but the agent reported creating the object %q. Its ID was recorded so that it is not orphaned. Terraform marks the resource as tainted and replaces it on the next apply. If the object is correct, run terraform untaint instead.", id),
+	)
+}
+
+// createdID returns the new_state.id of a failed create: from the rejected
+// agent output if err is an agent.InvalidResponseError, otherwise from
+// newState. It returns "" unless exactly one ID is found.
+func createdID(err error, newState json.RawMessage) string {
+	var states []json.RawMessage
+	var invalid *agent.InvalidResponseError
+	if errors.As(err, &invalid) {
+		for _, obj := range agent.ResponseObjects(invalid.Output) {
+			var r struct {
+				NewState json.RawMessage `json:"new_state"`
+			}
+			if json.Unmarshal(obj, &r) == nil {
+				states = append(states, r.NewState)
+			}
+		}
+	} else {
+		states = append(states, newState)
+	}
+	var ids []string
+	for _, raw := range states {
+		var st struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &st) == nil && strings.TrimSpace(st.ID) != "" && !slices.Contains(ids, st.ID) {
+			ids = append(ids, st.ID)
+		}
+	}
+	if len(ids) != 1 {
+		return ""
+	}
+	return ids[0]
+}
+
+// errApplyFailed reports an ApplyResourceChange call whose failure is
+// already in its diagnostics.
+var errApplyFailed = errors.New("ApplyResourceChange failed")
+
 func (r *aiResource) invokeApply(
 	ctx context.Context,
 	priorRaw, plannedRaw, configRaw tftypes.Value,
@@ -1074,40 +1125,40 @@ func (r *aiResource) invokeApply(
 	fpEnabled, flexEnabled bool,
 	feedback string,
 	diags *diag.Diagnostics,
-) (protocol.ApplyResourceChangeResponse, bool) {
+) (protocol.ApplyResourceChangeResponse, error) {
 	schemaType := aiResourceSchema().Type()
 
 	priorJSON, priorUnknown, err := encodeResourceValue(ctx, priorRaw, schemaType)
 	if err != nil {
 		diags.AddError("Cannot encode prior state", err.Error())
-		return protocol.ApplyResourceChangeResponse{}, false
+		return protocol.ApplyResourceChangeResponse{}, errApplyFailed
 	}
 	plannedJSON, plannedUnknown, err := encodeResourceValue(ctx, plannedRaw, schemaType)
 	if err != nil {
 		diags.AddError("Cannot encode planned state", err.Error())
-		return protocol.ApplyResourceChangeResponse{}, false
+		return protocol.ApplyResourceChangeResponse{}, errApplyFailed
 	}
 	configJSON, configUnknown, err := encodeResourceValue(ctx, configRaw, schemaType)
 	if err != nil {
 		diags.AddError("Cannot encode resource config", err.Error())
-		return protocol.ApplyResourceChangeResponse{}, false
+		return protocol.ApplyResourceChangeResponse{}, errApplyFailed
 	}
 	// encodeResourceValue omits properties_wo; add it back only when applying it.
 	if wo != nil {
 		config, err := decodeJSONMap(configJSON)
 		if err != nil {
 			diags.AddError("Cannot encode resource config", err.Error())
-			return protocol.ApplyResourceChangeResponse{}, false
+			return protocol.ApplyResourceChangeResponse{}, errApplyFailed
 		}
 		config["properties_wo"] = wo
 		if configJSON, err = json.Marshal(config); err != nil {
 			diags.AddError("Cannot encode resource config", err.Error())
-			return protocol.ApplyResourceChangeResponse{}, false
+			return protocol.ApplyResourceChangeResponse{}, errApplyFailed
 		}
 	}
 
 	var agentResp protocol.ApplyResourceChangeResponse
-	r.invokeRPC(
+	agentErr := r.invokeRPC(
 		ctx,
 		protocol.MethodApplyResourceChange,
 		protocol.ApplyResourceChangeRequest{
@@ -1130,11 +1181,19 @@ func (r *aiResource) invokeApply(
 		&agentResp,
 		diags,
 	)
-	if diags.HasError() {
-		return protocol.ApplyResourceChangeResponse{}, false
+	if agentErr != nil {
+		return protocol.ApplyResourceChangeResponse{}, agentErr
 	}
+	if diags.HasError() {
+		return protocol.ApplyResourceChangeResponse{}, errApplyFailed
+	}
+	// The response is returned even with ERROR diagnostics, as it may
+	// still identify an object the agent created.
 	protocol.AppendDiagnostics(diags, agentResp.Diagnostics)
-	return agentResp, !diags.HasError()
+	if diags.HasError() {
+		return agentResp, errApplyFailed
+	}
+	return agentResp, nil
 }
 
 func (r *aiResource) invokeRPC(
@@ -1147,7 +1206,7 @@ func (r *aiResource) invokeRPC(
 	fallbackErr, feedback string,
 	out any,
 	diags *diag.Diagnostics,
-) {
+) (agentErr error) {
 	if r.cfg == nil {
 		diags.AddError("Provider not configured", "The ai provider has not been configured.")
 		return
@@ -1190,7 +1249,9 @@ func (r *aiResource) invokeRPC(
 
 	if err := agent.Invoke(ctx, agentCfg, env, out); err != nil {
 		diags.AddError(method+" failed", err.Error())
+		return err
 	}
+	return nil
 }
 
 func (r *aiResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
@@ -1449,9 +1510,7 @@ func parseImportResourceState(raw json.RawMessage, expectedID, expectedKind, exp
 	}
 
 	var rs protocol.ResourceState
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&rs); err != nil {
+	if _, err := protocol.DecodeObject(raw, &rs); err != nil {
 		return protocol.ResourceState{}, fmt.Errorf("decode new_state: %w", err)
 	}
 	if strings.TrimSpace(rs.ID) == "" {
@@ -1486,9 +1545,7 @@ func parseResourceState(raw json.RawMessage, expectedKind, expectedParentID, exp
 	}
 
 	var rs protocol.ResourceState
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&rs); err != nil {
+	if _, err := protocol.DecodeObject(raw, &rs); err != nil {
 		return protocol.ResourceState{}, fmt.Errorf("decode new_state: %w", err)
 	}
 	if strings.TrimSpace(rs.ID) == "" {

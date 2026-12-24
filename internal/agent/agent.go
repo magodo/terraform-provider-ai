@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -301,8 +302,8 @@ func Invoke(ctx context.Context, cfg Config, env protocol.Envelope, out any) err
 		return fmt.Errorf("agent %q failed: %w", bin, waitErr)
 	}
 
-	rawJSON, err := extractJSONObject(stdoutBuf.Bytes())
-	if err != nil {
+	resp, err := DecodeResponse(env.Method, stdoutBuf.Bytes(), out)
+	if resp.JSON == nil {
 		if rawOut := strings.TrimSpace(stdoutBuf.String()); rawOut != "" {
 			tflog.Debug(ctx, "Agent stdout", map[string]any{
 				"method": env.Method,
@@ -311,19 +312,24 @@ func Invoke(ctx context.Context, cfg Config, env protocol.Envelope, out any) err
 		}
 		return err
 	}
-
 	tflog.Debug(ctx, "Agent response", map[string]any{
 		"method":   env.Method,
-		"response": prettyJSON(rawJSON),
+		"response": prettyJSON(resp.JSON),
 	})
-
-	dec := json.NewDecoder(bytes.NewReader(rawJSON))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(out); err != nil {
-		return fmt.Errorf("agent returned invalid %s response JSON: %w", env.Method, err)
+	if err != nil {
+		return err
 	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return fmt.Errorf("agent returned trailing content after %s response JSON", env.Method)
+	if resp.IgnoredText != "" {
+		tflog.Warn(ctx, "Ignored agent output around the response JSON", map[string]any{
+			"method": env.Method,
+			"output": resp.IgnoredText,
+		})
+	}
+	if len(resp.IgnoredFields) > 0 {
+		tflog.Warn(ctx, "Ignored unknown fields in the agent response", map[string]any{
+			"method": env.Method,
+			"fields": resp.IgnoredFields,
+		})
 	}
 
 	tflog.Debug(ctx, "Agent RPC completed", map[string]any{
@@ -401,26 +407,146 @@ func prettyJSON(raw []byte) string {
 
 // extractJSONObject trims whitespace and strips an optional single outer
 // Markdown fenced code block (```json ... ``` or ``` ... ```).
-func extractJSONObject(raw []byte) ([]byte, error) {
-	b := bytes.TrimSpace(raw)
-	if len(b) == 0 {
-		return nil, errors.New("agent returned empty stdout; expected a single JSON response object")
+// InvalidResponseError reports agent output that does not contain a valid
+// response. Output is the full stdout, e.g. to recover a created object's ID.
+type InvalidResponseError struct {
+	Err    error
+	Output []byte
+}
+
+func (e *InvalidResponseError) Error() string { return e.Err.Error() }
+func (e *InvalidResponseError) Unwrap() error { return e.Err }
+
+// DecodedResponse describes how a response was found in agent output.
+type DecodedResponse struct {
+	// JSON is the response object, or nil if none was found.
+	JSON []byte
+	// IgnoredText is the agent output around the response object.
+	IgnoredText string
+	// IgnoredFields are unknown top-level keys that were ignored.
+	IgnoredFields []string
+}
+
+// DecodeResponse finds the response JSON object in agent output and decodes
+// it into out, a pointer to the method's response struct. Agents often wrap
+// the response in prose or a code fence, or add keys of their own, so these
+// are ignored. It is an error if the output has several different candidate
+// objects, or a key looks like a misspelled known key (see
+// protocol.DecodeObject).
+func DecodeResponse(method string, raw []byte, out any) (DecodedResponse, error) {
+	invalid := func(err error) error { return &InvalidResponseError{Err: err, Output: raw} }
+	spans := responseSpans(raw)
+	if len(spans) == 0 {
+		if len(bytes.TrimSpace(raw)) == 0 {
+			return DecodedResponse{}, invalid(errors.New("agent returned empty stdout; expected a single JSON response object"))
+		}
+		return DecodedResponse{}, invalid(errors.New("agent stdout did not contain a JSON response object"))
 	}
 
-	if bytes.HasPrefix(b, []byte("```")) {
-		nl := bytes.IndexByte(b, '\n')
-		if nl > 0 && bytes.HasSuffix(b, []byte("```")) {
-			inner := bytes.TrimSpace(b[nl+1 : len(b)-3])
-			if len(inner) > 0 && inner[0] == '{' {
-				b = inner
+	// Several objects: keep those with a key of the response, e.g. not a JSON
+	// example quoted in prose, and accept repeats of the same response.
+	chosen := spans[0]
+	if len(spans) > 1 {
+		known := protocol.FieldNames(out)
+		var candidates []span
+		for _, sp := range spans {
+			var keys map[string]json.RawMessage
+			_ = json.Unmarshal(raw[sp.start:sp.end], &keys)
+			for k := range keys {
+				if slices.Contains(known, k) {
+					candidates = append(candidates, sp)
+					break
+				}
+			}
+		}
+		if len(candidates) == 0 {
+			return DecodedResponse{}, invalid(fmt.Errorf("agent stdout contains %d JSON objects, none of them a %s response", len(spans), method))
+		}
+		chosen = candidates[0]
+		for _, c := range candidates[1:] {
+			if !jsonEqual(raw[chosen.start:chosen.end], raw[c.start:c.end]) {
+				return DecodedResponse{}, invalid(fmt.Errorf("agent stdout contains more than one different %s response object", method))
 			}
 		}
 	}
 
-	if len(b) == 0 || b[0] != '{' {
-		return nil, errors.New("agent stdout did not contain a JSON response object")
+	resp := DecodedResponse{
+		JSON:        raw[chosen.start:chosen.end],
+		IgnoredText: surroundingText(raw, chosen),
 	}
-	return b, nil
+	ignored, err := protocol.DecodeObject(resp.JSON, out)
+	if err != nil {
+		return resp, invalid(fmt.Errorf("agent returned invalid %s response JSON: %w", method, err))
+	}
+	resp.IgnoredFields = ignored
+	return resp, nil
+}
+
+// ResponseObjects returns the candidate response objects in agent output.
+func ResponseObjects(raw []byte) [][]byte {
+	var objs [][]byte
+	for _, sp := range responseSpans(raw) {
+		objs = append(objs, raw[sp.start:sp.end])
+	}
+	return objs
+}
+
+type span struct{ start, end int }
+
+// responseSpans finds top-level JSON objects that start a line (possibly
+// indented, or inside a code fence), which is how agents print a response.
+// Only if there are none, objects starting anywhere are considered, e.g. a
+// response printed right after prose on the same line.
+func responseSpans(raw []byte) []span {
+	if spans := scanObjects(raw, true); len(spans) > 0 {
+		return spans
+	}
+	return scanObjects(raw, false)
+}
+
+func scanObjects(raw []byte, lineStartOnly bool) []span {
+	var spans []span
+	atLineStart := true
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == '{' && (atLineStart || !lineStartOnly) {
+			dec := json.NewDecoder(bytes.NewReader(raw[i:]))
+			var v json.RawMessage
+			if dec.Decode(&v) == nil {
+				end := i + int(dec.InputOffset())
+				spans = append(spans, span{i, end})
+				i = end - 1
+				atLineStart = false
+				continue
+			}
+		}
+		switch c {
+		case '\n':
+			atLineStart = true
+		case ' ', '\t', '\r':
+		default:
+			atLineStart = false
+		}
+	}
+	return spans
+}
+
+// surroundingText returns the output around sp, without code fence lines.
+func surroundingText(raw []byte, sp span) string {
+	var lines []string
+	for _, part := range [][]byte{raw[:sp.start], raw[sp.end:]} {
+		for _, line := range strings.Split(string(part), "\n") {
+			if t := strings.TrimSpace(line); t != "" && !strings.HasPrefix(t, "```") {
+				lines = append(lines, t)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func jsonEqual(a, b []byte) bool {
+	var x, y bytes.Buffer
+	return json.Compact(&x, a) == nil && json.Compact(&y, b) == nil && bytes.Equal(x.Bytes(), y.Bytes())
 }
 
 // cappedBuffer collects up to limit bytes. With dropOverflow, excess bytes are

@@ -112,11 +112,18 @@ type mockAgentEnvelope struct {
 // during Go protocol tests. It speaks the exact Protocol v6 JSON contract over
 // stdin/stdout against the in-process httptest.Server (`settings.base_url`).
 func runMockAgent(args []string) int {
-	var logPath string
+	var logPath, misspellMarker string
+	var sloppy bool
 	for i := 0; i < len(args); i++ {
-		if args[i] == "--log" && i+1 < len(args) {
+		switch {
+		case args[i] == "--log" && i+1 < len(args):
 			i++
 			logPath = args[i]
+		case args[i] == "--sloppy":
+			sloppy = true
+		case args[i] == "--misspell-create-once" && i+1 < len(args):
+			i++
+			misspellMarker = args[i]
 		}
 	}
 
@@ -180,6 +187,10 @@ func runMockAgent(args []string) int {
 				Summary:  fmt.Sprintf("Unsupported method %q", env.Method),
 			}},
 		}
+	}
+
+	if sloppy || misspellMarker != "" {
+		return mockPrintSloppyResponse(env, out, sloppy, misspellMarker)
 	}
 
 	enc := json.NewEncoder(os.Stdout)
@@ -815,4 +826,40 @@ func mockFoldCase(v any) any {
 		return strings.ToLower(v)
 	}
 	return v
+}
+
+// mockPrintSloppyResponse prints the response the way models sometimes do.
+// With sloppy, it is wrapped in prose and a code fence, with unknown keys
+// added at the top level and inside new_state. With a misspell marker, the
+// first create (while the marker file is absent) also gets a misspelled
+// "diagnostic" key, after the object was really created.
+func mockPrintSloppyResponse(env mockAgentEnvelope, out any, sloppy bool, misspellMarker string) int {
+	raw, _ := json.Marshal(out)
+	var m map[string]any
+	_ = json.Unmarshal(raw, &m)
+	if sloppy {
+		m["fast_path_hint"] = nil
+		if ns, ok := m["new_state"].(map[string]any); ok {
+			ns["diagnostics_note"] = "verified against the live object"
+		}
+	}
+	if misspellMarker != "" && env.Method == protocol.MethodApplyResourceChange {
+		var req struct {
+			PriorState   json.RawMessage `json:"prior_state"`
+			PlannedState json.RawMessage `json:"planned_state"`
+		}
+		_ = json.Unmarshal(env.Request, &req)
+		isCreate := protocol.IsExplicitNull(req.PriorState) && !protocol.IsExplicitNull(req.PlannedState)
+		if _, err := os.Stat(misspellMarker); isCreate && os.IsNotExist(err) {
+			_ = os.WriteFile(misspellMarker, nil, 0o600)
+			m["diagnostic"] = []any{}
+		}
+	}
+	raw, _ = json.MarshalIndent(m, "", "  ")
+	if sloppy {
+		fmt.Printf("I completed the operation.\n\n```json\n%s\n```\n\nLet me know if you need anything else.\n", raw)
+	} else {
+		fmt.Printf("%s\n", raw)
+	}
+	return 0
 }

@@ -121,54 +121,49 @@ func TestBuildPromptFastPathToggle(t *testing.T) {
 	}
 }
 
-func TestExtractJSONObject(t *testing.T) {
+func TestDecodeResponse(t *testing.T) {
+	const resp = `{"new_state":null}`
 	tests := []struct {
-		name    string
-		input   string
-		want    string
-		wantErr bool
+		name, input       string
+		wantErr           string // substring, or "" if valid
+		wantText          string
+		wantIgnoredFields []string
 	}{
-		{
-			name:  "plain json",
-			input: `  {"diagnostics": []}  `,
-			want:  `{"diagnostics": []}`,
-		},
-		{
-			name:  "markdown json fence",
-			input: "```json\n{\"new_state\": null}\n```",
-			want:  `{"new_state": null}`,
-		},
-		{
-			name:  "markdown bare fence",
-			input: "```\n{\"new_state\": null}\n```",
-			want:  `{"new_state": null}`,
-		},
-		{
-			name:    "empty",
-			input:   "   ",
-			wantErr: true,
-		},
-		{
-			name:    "prose",
-			input:   "Here is your result: {}",
-			wantErr: true,
-		},
+		{name: "plain", input: "  " + resp + "  "},
+		{name: "json fence", input: "```json\n" + resp + "\n```"},
+		{name: "bare fence", input: "```\n" + resp + "\n```"},
+		{name: "prose after", input: resp + "\n\nI also checked the object.", wantText: "I also checked the object."},
+		{name: "prose before a fence", input: "I deleted it.\n\n```json\n" + resp + "\n```", wantText: "I deleted it."},
+		{name: "same line as prose", input: "Here is the result: " + resp, wantText: "Here is the result:"},
+		{name: "JSON example in prose", input: "The API returned\n{\"domain\":\"x\"}\nso:\n" + resp, wantText: "The API returned\n{\"domain\":\"x\"}\nso:"},
+		{name: "repeated response", input: resp + "\n" + resp, wantText: resp},
+		{name: "harmless unknown fields", input: `{"new_state":null,"fast_path_hint":null,"note":"x"}`, wantIgnoredFields: []string{"fast_path_hint", "note"}},
+		{name: "empty", input: "   ", wantErr: "empty stdout"},
+		{name: "no JSON", input: "I could not find it.", wantErr: "did not contain a JSON response object"},
+		{name: "different responses", input: resp + "\n" + `{"new_state":{"id":"a"}}`, wantErr: "more than one different"},
+		{name: "no response object", input: "{\"domain\":\"x\"}\n{\"other\":1}", wantErr: "none of them"},
+		{name: "misspelled diagnostics", input: `{"new_state":null,"diagnostic":[{"severity":"ERROR","summary":"x"}]}`, wantErr: `"diagnostic", which looks like a misspelling of "diagnostics"`},
+		{name: "wrong type", input: `{"new_state":null,"diagnostics":"none"}`, wantErr: "cannot unmarshal"},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := extractJSONObject([]byte(tt.input))
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("expected error, got %q", got)
+			var out protocol.ReadResourceResponse
+			got, err := DecodeResponse(protocol.MethodReadResource, []byte(tt.input), &out)
+			if tt.wantErr != "" {
+				var invalid *InvalidResponseError
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !errors.As(err, &invalid) || string(invalid.Output) != tt.input {
+					t.Fatalf("expected an InvalidResponseError containing %q, got %v", tt.wantErr, err)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if string(got) != tt.want {
-				t.Fatalf("got %q, want %q", got, tt.want)
+			if !jsonEqual(got.JSON, []byte(resp)) && !strings.Contains(tt.name, "unknown") {
+				t.Fatalf("got response %s", got.JSON)
+			}
+			if got.IgnoredText != tt.wantText || !slices.Equal(got.IgnoredFields, tt.wantIgnoredFields) {
+				t.Fatalf("got ignored text %q and fields %v", got.IgnoredText, got.IgnoredFields)
 			}
 		})
 	}
@@ -246,13 +241,13 @@ func TestInvoke(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects unknown response fields", func(t *testing.T) {
-		script := writeFakeAgent(t, `printf '{"unexpected":true}\n'`)
+	t.Run("rejects misspelled response fields", func(t *testing.T) {
+		script := writeFakeAgent(t, `printf '{"newState":null}\n'`)
 		cfg := Config{Path: script}
 
 		var resp protocol.ReadResourceResponse
-		if err := Invoke(t.Context(), cfg, env, &resp); err == nil {
-			t.Fatal("expected error for unknown JSON field")
+		if err := Invoke(t.Context(), cfg, env, &resp); err == nil || !strings.Contains(err.Error(), "misspelling") {
+			t.Fatalf("expected an error for a misspelled JSON field, got %v", err)
 		}
 	})
 
