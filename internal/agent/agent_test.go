@@ -121,6 +121,30 @@ func TestBuildPromptFastPathToggle(t *testing.T) {
 	}
 }
 
+func TestBuildPromptReadOnly(t *testing.T) {
+	for method, readOnly := range map[string]bool{
+		protocol.MethodPlanResourceChange:  true,
+		protocol.MethodReadResource:        true,
+		protocol.MethodImportResourceState: true,
+		protocol.MethodReadDataSource:      true,
+		protocol.MethodApplyResourceChange: false,
+		protocol.MethodInvokeAction:        false,
+	} {
+		prompt, err := BuildPrompt(protocol.Envelope{Method: method})
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := strings.Index(string(prompt), "This RPC is READ-ONLY")
+		if (i >= 0) != readOnly {
+			t.Errorf("%s: read-only instructions present=%v, want %v", method, i >= 0, readOnly)
+		}
+		// Up front: right after the first line, which states the agent's role.
+		if lines := strings.Split(string(prompt), "\n"); readOnly && !strings.HasPrefix(lines[1], "This RPC is READ-ONLY") {
+			t.Errorf("%s: read-only instructions must be the second line, got %q", method, lines[1])
+		}
+	}
+}
+
 func TestDecodeResponse(t *testing.T) {
 	const resp = `{"new_state":null}`
 	tests := []struct {

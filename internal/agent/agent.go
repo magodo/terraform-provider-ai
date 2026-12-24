@@ -77,6 +77,17 @@ Paths listed in unknown_paths are Terraform unknown values (not null).
 Diagnostics use: {"severity": "ERROR"|"WARNING", "summary": "...", "detail": "...", "attribute": ["properties", "..."]}.
 Return ONLY a single JSON object matching the protocol v6 response schema below, with no surrounding prose.`
 
+// readOnlyInstructions are shown right at the start of the prompt for RPCs
+// that must not change anything remotely, so that agents see the rule early.
+const readOnlyInstructions = `This RPC is READ-ONLY: do not create, change, or delete anything on the remote system, not even temporarily or to test something. If something can only be verified by a write, do not verify it; instead, return a WARNING diagnostic saying it could not be verified without a write.`
+
+var readOnlyMethods = map[string]bool{
+	protocol.MethodPlanResourceChange:  true,
+	protocol.MethodReadResource:        true,
+	protocol.MethodImportResourceState: true,
+	protocol.MethodReadDataSource:      true,
+}
+
 const fastPathCommonInstructions = `If fast_path_context.cached is present, reuse its learned commands/notes to avoid redundant discovery.
 If fast_path_context.fallback_error is present, a cached fast-path command failed: inspect live remote state before mutating, resolve the error, and return corrected fast_path fields to heal the cache.`
 
@@ -190,7 +201,13 @@ func BuildPrompt(env protocol.Envelope) ([]byte, error) {
 	}
 
 	var buf bytes.Buffer
-	buf.WriteString(commonInstructions)
+	if readOnlyMethods[env.Method] {
+		// Right after the first line, which states the agent's role.
+		role, rest, _ := strings.Cut(commonInstructions, "\n")
+		buf.WriteString(role + "\n" + readOnlyInstructions + "\n" + rest)
+	} else {
+		buf.WriteString(commonInstructions)
+	}
 	if env.EnableFastPath {
 		buf.WriteByte('\n')
 		buf.WriteString(fastPathCommonInstructions)
