@@ -83,7 +83,7 @@ func aiResourceSchema() schema.Schema {
 		Description: "A single remote object managed by an AI agent.",
 		MarkdownDescription: "A single remote object managed by an AI agent.\n\n" +
 			"Terraform tracks managed keys in `properties` via an ownership mask stored in private state: unmanaged remote fields remain visible in `output` without causing drift, and removing a key from `properties` relinquishes ownership without resetting the remote value.\n\n" +
-			"By default (`flexible_properties = false`), `properties` is projected strictly from `output` by exact key path. Opting in to `flexible_properties = true` lets the agent map custom key shapes between `properties` and `output` (bypassing raw-output fast-path plan/read/create/update).\n\n" +
+			"By default (`flexible_properties = false`), `properties` is projected strictly from `output` by exact key path. Opting in to `flexible_properties = true` lets the agent map custom key shapes between `properties` and `output` (bypassing the fast-path read).\n\n" +
 			"Supports import both by deterministic `id` string and by `identity` (`id`, `kind`, `parent_id`, and arbitrary `key=value` `attributes`). In both modes, 0 matches, >1 matches, or any ambiguity across kinds or scopes fails with an error. Adopting configured `properties` that already match the imported `output` completes in-place with zero remote writes.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -137,7 +137,7 @@ func aiResourceSchema() schema.Schema {
 			},
 			"fast_path": schema.BoolAttribute{
 				Optional:    true,
-				Description: "Enable or disable deterministic fast-path caching for this resource (overrides provider fast_path; defaults to false). When enabled, plans answered from the cache check only key coverage and immutable fields (values are not semantically validated until apply), and cached commands run without agent review.",
+				Description: "Enable or disable deterministic fast-path caching for this resource (overrides provider fast_path; defaults to false). When enabled, refreshes run a cached read command without agent review. Plans and writes always go through the agent, which receives notes learned from earlier calls.",
 			},
 			"flexible_properties": schema.BoolAttribute{
 				Optional:    true,
@@ -445,14 +445,6 @@ func (r *aiResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 	}
 
 	fpEnabled := r.cfg.fastPathEnabled(plan.FastPath)
-	if fpEnabled && !plan.Kind.IsUnknown() && dynamic.IsFullyKnown(plan.Properties) {
-		if reqReplace, handled := r.tryFastPathPlan(ctx, hasPrior, &prior, &plan); handled {
-			if reqReplace {
-				resp.RequiresReplace = append(resp.RequiresReplace, path.Root("properties"))
-			}
-			return
-		}
-	}
 
 	schemaType := aiResourceSchema().Type()
 	priorJSON, priorUnknown, err := encodeResourceValue(ctx, req.State.Raw, schemaType)
@@ -503,10 +495,8 @@ func (r *aiResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 		return
 	}
 
-	if fpEnabled && !plan.Kind.IsUnknown() && dynamic.IsFullyKnown(plan.Properties) {
-		if propsJSON, err := dynamic.ToJSON(plan.Properties); err == nil {
-			r.cacheFastPath(ctx, plan.Kind.ValueString(), plan.Prompt.ValueString(), agentResp.FastPath, propsJSON)
-		}
+	if fpEnabled && !plan.Kind.IsUnknown() {
+		r.cacheFastPath(ctx, plan.Kind.ValueString(), plan.Prompt.ValueString(), agentResp.FastPath)
 	}
 
 	if !hasPrior {
@@ -663,52 +653,8 @@ func (r *aiResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
 	}
 	if fpEnabled {
-		r.cacheFastPath(ctx, state.Kind.ValueString(), state.Prompt.ValueString(), agentResp.FastPath, nil)
+		r.cacheFastPath(ctx, state.Kind.ValueString(), state.Prompt.ValueString(), agentResp.FastPath)
 	}
-}
-
-func (r *aiResource) tryFastPathPlan(ctx context.Context, hasPrior bool, prior, plan *resourceModel) (requiresReplace bool, handled bool) {
-	if r.cfg == nil || !r.cfg.fastPathEnabled(plan.FastPath) {
-		return false, false
-	}
-	// The local plan compares values byte-for-byte, so a semantically
-	// equivalent rewording could plan an update or even a replacement.
-	if r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties) {
-		tflog.Info(ctx, "Fast-path PlanResourceChange suppressed because flexible_properties is enabled", map[string]any{
-			"kind": plan.Kind.ValueString(),
-		})
-		return false, false
-	}
-	pctx, err := r.cfg.buildPromptContext()
-	if err != nil {
-		return false, false
-	}
-	kind := plan.Kind.ValueString()
-	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind, plan.Prompt.ValueString()))
-	if !ok {
-		return false, false
-	}
-
-	planPropsJSON, err := dynamic.ToJSON(plan.Properties)
-	if err != nil {
-		return false, false
-	}
-	var priorPropsJSON, priorOutputJSON json.RawMessage
-	if hasPrior {
-		priorPropsJSON, _ = dynamic.ToJSON(prior.Properties)
-		priorOutputJSON, _ = dynamic.ToJSON(prior.Output)
-	}
-
-	reqReplace, ok := evaluateFastPathPlan(entry, hasPrior, priorPropsJSON, priorOutputJSON, planPropsJSON)
-	if !ok {
-		return false, false
-	}
-
-	tflog.Debug(ctx, "Fast-path PlanResourceChange succeeded", map[string]any{
-		"kind":             kind,
-		"requires_replace": reqReplace,
-	})
-	return reqReplace, true
 }
 
 func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, mask, woMask json.RawMessage) (fallbackErr string, handled bool) {
@@ -764,204 +710,7 @@ func (r *aiResource) tryFastPathRead(ctx context.Context, state *resourceModel, 
 	return "", true
 }
 
-func (r *aiResource) tryFastPathCreate(ctx context.Context, plan *resourceModel, mask json.RawMessage, wo writeOnlyInput) (created resourceModel, fallbackErr string, handled bool) {
-	if r.cfg == nil || !r.cfg.fastPathEnabled(plan.FastPath) {
-		return resourceModel{}, "", false
-	}
-	if r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties) {
-		tflog.Info(ctx, "Fast-path Create suppressed because flexible_properties is enabled", map[string]any{
-			"kind": plan.Kind.ValueString(),
-		})
-		return resourceModel{}, "", false
-	}
-	pctx, err := r.cfg.buildPromptContext()
-	if err != nil {
-		return resourceModel{}, "", false
-	}
-	kind := plan.Kind.ValueString()
-	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind, plan.Prompt.ValueString()))
-	if !ok || len(entry.CreateCommand) == 0 {
-		return resourceModel{}, "", false
-	}
-
-	start := time.Now()
-	vars := buildFastPathVars(plan, pctx)
-	if wo.values != nil {
-		if vars.Properties, err = mergeWriteOnly(vars.Properties, wo.values); err != nil {
-			return resourceModel{}, "", false
-		}
-	}
-	id, outputJSON, err := runFastPathCreate(ctx, entry, vars)
-	if err != nil {
-		tflog.Debug(ctx, "Fast-path Create fallback to agent", map[string]any{
-			"kind":        kind,
-			"command":     entry.CreateCommand,
-			"duration_ms": time.Since(start).Milliseconds(),
-			"reason":      err.Error(),
-		})
-		return resourceModel{}, fmt.Sprintf("cached create_command %v failed: %s", entry.CreateCommand, err.Error()), false
-	}
-
-	managed, fullOutput, decErr := decodeObservation(ctx, plan.Properties, mask, wo.mask, nil, outputJSON)
-	if (decErr != nil || !managed.Equal(plan.Properties)) && len(entry.ReadCommand) > 0 {
-		vars.ID = id
-		vars.Output = outputJSON
-		if readOut, rerr := runFastPathRead(ctx, entry.ReadCommand, vars); rerr == nil {
-			managed, fullOutput, decErr = decodeObservation(ctx, plan.Properties, mask, wo.mask, nil, readOut)
-		}
-	}
-	if decErr != nil || !managed.Equal(plan.Properties) {
-		reason := "observed properties did not converge to plan"
-		if decErr != nil {
-			reason = decErr.Error()
-		}
-		tflog.Debug(ctx, "Fast-path Create did not converge; falling back to agent", map[string]any{
-			"kind":        kind,
-			"id":          id,
-			"duration_ms": time.Since(start).Milliseconds(),
-			"reason":      reason,
-		})
-		return resourceModel{}, fmt.Sprintf("cached create_command created id=%q but %s; inspect live state before mutating", id, reason), false
-	}
-
-	tflog.Debug(ctx, "Fast-path Create succeeded", map[string]any{
-		"kind":        kind,
-		"id":          id,
-		"command":     entry.CreateCommand,
-		"duration_ms": time.Since(start).Milliseconds(),
-	})
-	return resourceModel{
-		ID:                  types.StringValue(id),
-		ParentID:            plan.ParentID,
-		Kind:                plan.Kind,
-		Properties:          managed,
-		Output:              fullOutput,
-		Prompt:              plan.Prompt,
-		FastPath:            plan.FastPath,
-		FlexibleProperties:  plan.FlexibleProperties,
-		PropertiesWOVersion: plan.PropertiesWOVersion,
-		Timeouts:            plan.Timeouts,
-	}, "", true
-}
-
-func (r *aiResource) tryFastPathUpdate(ctx context.Context, prior, plan *resourceModel, mask json.RawMessage, wo writeOnlyInput) (updated resourceModel, fallbackErr string, handled bool) {
-	if r.cfg == nil || !r.cfg.fastPathEnabled(plan.FastPath) {
-		return resourceModel{}, "", false
-	}
-	if r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties) {
-		tflog.Info(ctx, "Fast-path Update suppressed because flexible_properties is enabled", map[string]any{
-			"kind": plan.Kind.ValueString(),
-			"id":   prior.ID.ValueString(),
-		})
-		return resourceModel{}, "", false
-	}
-	pctx, err := r.cfg.buildPromptContext()
-	if err != nil {
-		return resourceModel{}, "", false
-	}
-	kind := plan.Kind.ValueString()
-	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind, plan.Prompt.ValueString()))
-	if !ok || len(entry.UpdateCommand) == 0 {
-		return resourceModel{}, "", false
-	}
-
-	start := time.Now()
-	vars := buildFastPathVars(plan, pctx)
-	if wo.values != nil {
-		if vars.Properties, err = mergeWriteOnly(vars.Properties, wo.values); err != nil {
-			return resourceModel{}, "", false
-		}
-	}
-	vars.ID = prior.ID.ValueString()
-	vars.PriorProperties, _ = dynamic.ToJSON(prior.Properties)
-	vars.Output, _ = dynamic.ToJSON(prior.Output)
-
-	outputJSON, err := runFastPathUpdate(ctx, entry, vars)
-	if err != nil {
-		tflog.Debug(ctx, "Fast-path Update fallback to agent", map[string]any{
-			"kind":        kind,
-			"command":     entry.UpdateCommand,
-			"duration_ms": time.Since(start).Milliseconds(),
-			"reason":      err.Error(),
-		})
-		return resourceModel{}, fmt.Sprintf("cached update_command %v failed: %s", entry.UpdateCommand, err.Error()), false
-	}
-
-	managed, fullOutput, decErr := decodeObservation(ctx, plan.Properties, mask, wo.mask, nil, outputJSON)
-	if (decErr != nil || !managed.Equal(plan.Properties)) && len(entry.ReadCommand) > 0 {
-		if readOut, rerr := runFastPathRead(ctx, entry.ReadCommand, vars); rerr == nil {
-			managed, fullOutput, decErr = decodeObservation(ctx, plan.Properties, mask, wo.mask, nil, readOut)
-		}
-	}
-	if decErr != nil || !managed.Equal(plan.Properties) {
-		reason := "observed properties did not converge to plan"
-		if decErr != nil {
-			reason = decErr.Error()
-		}
-		tflog.Debug(ctx, "Fast-path Update did not converge; falling back to agent", map[string]any{
-			"kind":        kind,
-			"id":          prior.ID.ValueString(),
-			"duration_ms": time.Since(start).Milliseconds(),
-			"reason":      reason,
-		})
-		return resourceModel{}, fmt.Sprintf("cached update_command ran on id=%q but %s; inspect live state before mutating", prior.ID.ValueString(), reason), false
-	}
-
-	tflog.Debug(ctx, "Fast-path Update succeeded", map[string]any{
-		"kind":        kind,
-		"id":          prior.ID.ValueString(),
-		"command":     entry.UpdateCommand,
-		"duration_ms": time.Since(start).Milliseconds(),
-	})
-	return resourceModel{
-		ID:                  prior.ID,
-		ParentID:            plan.ParentID,
-		Kind:                plan.Kind,
-		Properties:          managed,
-		Output:              fullOutput,
-		Prompt:              plan.Prompt,
-		FastPath:            plan.FastPath,
-		FlexibleProperties:  plan.FlexibleProperties,
-		PropertiesWOVersion: plan.PropertiesWOVersion,
-		Timeouts:            plan.Timeouts,
-	}, "", true
-}
-
-func (r *aiResource) tryFastPathDelete(ctx context.Context, state *resourceModel) (fallbackErr string, handled bool) {
-	if r.cfg == nil || !r.cfg.fastPathEnabled(state.FastPath) {
-		return "", false
-	}
-	pctx, err := r.cfg.buildPromptContext()
-	if err != nil {
-		return "", false
-	}
-	kind := state.Kind.ValueString()
-	entry, ok := loadFastPathEntry(pctx, resourceFastPathScope(kind, state.Prompt.ValueString()))
-	if !ok || len(entry.DeleteCommand) == 0 {
-		return "", false
-	}
-
-	start := time.Now()
-	err = runFastPathDelete(ctx, entry.DeleteCommand, entry.ReadCommand, buildFastPathVars(state, pctx))
-	if err != nil {
-		tflog.Debug(ctx, "Fast-path Delete fallback to agent", map[string]any{
-			"kind":        kind,
-			"command":     entry.DeleteCommand,
-			"duration_ms": time.Since(start).Milliseconds(),
-			"reason":      err.Error(),
-		})
-		return fmt.Sprintf("cached delete_command %v failed: %s", entry.DeleteCommand, err.Error()), false
-	}
-
-	tflog.Debug(ctx, "Fast-path Delete succeeded", map[string]any{
-		"kind":        kind,
-		"command":     entry.DeleteCommand,
-		"duration_ms": time.Since(start).Milliseconds(),
-	})
-	return "", true
-}
-
-func (r *aiResource) cacheFastPath(ctx context.Context, kind, prompt string, fp *protocol.FastPath, validatedPropsJSON json.RawMessage) {
+func (r *aiResource) cacheFastPath(ctx context.Context, kind, prompt string, fp *protocol.FastPath) {
 	if r.cfg == nil || fp == nil {
 		return
 	}
@@ -969,7 +718,7 @@ func (r *aiResource) cacheFastPath(ctx context.Context, kind, prompt string, fp 
 	if err != nil {
 		return
 	}
-	saveFastPathEntry(ctx, pctx, resourceFastPathScope(kind, prompt), fp, validatedPropsJSON)
+	saveFastPathEntry(ctx, pctx, resourceFastPathScope(kind, prompt), fp)
 }
 
 func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -999,20 +748,8 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 
 	fpEnabled := r.cfg.fastPathEnabled(plan.FastPath)
 	flexEnabled := r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties)
-	var fallbackErr string
-	if fpEnabled {
-		var created resourceModel
-		var handled bool
-		created, fallbackErr, handled = r.tryFastPathCreate(ctx, &plan, mask, wo)
-		if handled {
-			resp.Diagnostics.Append(resp.State.Set(ctx, &created)...)
-			setCanonicalIdentity(ctx, resp.Identity, created, &resp.Diagnostics)
-			resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
-			return
-		}
-	}
 
-	agentResp, ok := r.invokeApply(ctx, tftypes.Value{}, req.Plan.Raw, req.Config.Raw, wo.values, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, fallbackErr, "", &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, tftypes.Value{}, req.Plan.Raw, req.Config.Raw, wo.values, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, "", &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -1091,8 +828,7 @@ func (r *aiResource) Create(ctx context.Context, req resource.CreateRequest, res
 
 	// Do not cache a recipe that embeds a literal write-only value.
 	if fpEnabled && !fastPathLeaksWriteOnly(wo.values, agentResp.FastPath) {
-		propsJSON, _ := dynamic.ToJSON(plan.Properties)
-		r.cacheFastPath(ctx, plan.Kind.ValueString(), plan.Prompt.ValueString(), agentResp.FastPath, propsJSON)
+		r.cacheFastPath(ctx, plan.Kind.ValueString(), plan.Prompt.ValueString(), agentResp.FastPath)
 	}
 }
 
@@ -1156,20 +892,8 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 
 	fpEnabled := r.cfg.fastPathEnabled(plan.FastPath)
 	flexEnabled := r.cfg.flexiblePropertiesEnabled(plan.FlexibleProperties)
-	var fallbackErr string
-	if fpEnabled {
-		var fastUpdated resourceModel
-		var handled bool
-		fastUpdated, fallbackErr, handled = r.tryFastPathUpdate(ctx, &prior, &plan, mask, wo)
-		if handled {
-			resp.Diagnostics.Append(resp.State.Set(ctx, &fastUpdated)...)
-			setCanonicalIdentity(ctx, resp.Identity, fastUpdated, &resp.Diagnostics)
-			resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateMaskKey, mask)...)
-			return
-		}
-	}
 
-	agentResp, ok := r.invokeApply(ctx, req.State.Raw, req.Plan.Raw, req.Config.Raw, wo.values, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, fallbackErr, "", &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, req.State.Raw, req.Plan.Raw, req.Config.Raw, wo.values, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, "", &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -1231,8 +955,7 @@ func (r *aiResource) Update(ctx context.Context, req resource.UpdateRequest, res
 
 	// Do not cache a recipe that embeds a literal write-only value.
 	if fpEnabled && !fastPathLeaksWriteOnly(wo.values, agentResp.FastPath) {
-		propsJSON, _ := dynamic.ToJSON(plan.Properties)
-		r.cacheFastPath(ctx, plan.Kind.ValueString(), plan.Prompt.ValueString(), agentResp.FastPath, propsJSON)
+		r.cacheFastPath(ctx, plan.Kind.ValueString(), plan.Prompt.ValueString(), agentResp.FastPath)
 	}
 }
 
@@ -1254,7 +977,7 @@ func (r *aiResource) reconcileApply(
 	)
 
 	// Never replay the write-only values; only reconcile readable properties.
-	recResp, ok := r.invokeApply(ctx, observedStateRaw, plannedRaw, configRaw, nil, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, "", feedback, diags)
+	recResp, ok := r.invokeApply(ctx, observedStateRaw, plannedRaw, configRaw, nil, plan.Kind.ValueString(), plan.Prompt.ValueString(), fpEnabled, flexEnabled, feedback, diags)
 	if !ok {
 		return resourceModel{}, protocol.ApplyResourceChangeResponse{}, false
 	}
@@ -1311,16 +1034,8 @@ func (r *aiResource) Delete(ctx context.Context, req resource.DeleteRequest, res
 	defer cancel()
 
 	fpEnabled := r.cfg.fastPathEnabled(state.FastPath)
-	var fallbackErr string
-	if fpEnabled {
-		var handled bool
-		fallbackErr, handled = r.tryFastPathDelete(ctx, &state)
-		if handled {
-			return
-		}
-	}
 
-	agentResp, ok := r.invokeApply(ctx, req.State.Raw, tftypes.Value{}, tftypes.Value{}, nil, state.Kind.ValueString(), state.Prompt.ValueString(), fpEnabled, false, fallbackErr, "", &resp.Diagnostics)
+	agentResp, ok := r.invokeApply(ctx, req.State.Raw, tftypes.Value{}, tftypes.Value{}, nil, state.Kind.ValueString(), state.Prompt.ValueString(), fpEnabled, false, "", &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -1334,7 +1049,7 @@ func (r *aiResource) Delete(ctx context.Context, req resource.DeleteRequest, res
 	}
 
 	if fpEnabled {
-		r.cacheFastPath(ctx, state.Kind.ValueString(), state.Prompt.ValueString(), agentResp.FastPath, nil)
+		r.cacheFastPath(ctx, state.Kind.ValueString(), state.Prompt.ValueString(), agentResp.FastPath)
 	}
 }
 
@@ -1344,7 +1059,7 @@ func (r *aiResource) invokeApply(
 	wo json.RawMessage,
 	kind, prompt string,
 	fpEnabled, flexEnabled bool,
-	fallbackErr, feedback string,
+	feedback string,
 	diags *diag.Diagnostics,
 ) (protocol.ApplyResourceChangeResponse, bool) {
 	schemaType := aiResourceSchema().Type()
@@ -1397,7 +1112,7 @@ func (r *aiResource) invokeApply(
 		prompt,
 		fpEnabled,
 		flexEnabled,
-		fallbackErr,
+		"",
 		feedback,
 		&agentResp,
 		diags,
@@ -1590,7 +1305,7 @@ func (r *aiResource) ImportState(ctx context.Context, req resource.ImportStateRe
 	setCanonicalIdentity(ctx, resp.Identity, imported, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateImportedKey, []byte("1"))...)
 	if fpEnabled {
-		r.cacheFastPath(ctx, rs.Kind, "", agentResp.FastPath, nil)
+		r.cacheFastPath(ctx, rs.Kind, "", agentResp.FastPath)
 	}
 }
 

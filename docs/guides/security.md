@@ -32,7 +32,7 @@ Hosted agents forward this to their model provider. Therefore:
 
 ## Write-only properties
 
-`properties_wo` (Terraform 1.11+) is never stored in plan or state, and its paths are removed from `output`. Pass it from an `ephemeral` variable so the source value is not persisted either. It is still sent to the agent (and its model provider) on create and whenever `properties_wo_version` changes, and cached commands receive it in their `{{properties_json}}`, `{{patch_json}}` or `{{merged_json}}` arguments, which are visible to local process inspection. Recipes that contain a write-only value literally are not cached.
+`properties_wo` (Terraform 1.11+) is never stored in plan or state, and its paths are removed from `output`. Pass it from an `ephemeral` variable so the source value is not persisted either. It is still sent to the agent (and its model provider) on create and whenever `properties_wo_version` changes. Learned notes that contain a write-only value literally are not cached.
 
 ## Logs
 
@@ -43,7 +43,7 @@ Treat provider logs at these levels as potentially containing sensitive data. No
 
 ## Fast-path command cache
 
-With `fast_path = true`, the provider caches commands learned from agent responses and later **executes them directly, without the agent reviewing them again**:
+With `fast_path = true`, the provider caches read commands learned from agent responses and later **executes them directly, without the agent reviewing them again**. Plans, writes, and actions always go through the agent. Notes learned from any operation are passed back to the agent as hints, and are stored the same way.
 
 - **Not a sandbox.** Cached commands must be shell-free `argv` templates, and executables named like common shells (`sh`, `bash`, `pwsh`, ...) are rejected. This check is only by executable name: interpreters and launchers such as `env`, `python`, `node`, or `perl` can still run arbitrary code. The cache prevents shell-quoting accidents; it does not constrain what a learned command can do.
 - **Persistence.** A harmful command produced once (for example through prompt injection from remote data the agent read) is replayed on later runs until the cache entry is replaced or deleted.
@@ -51,7 +51,3 @@ With `fast_path = true`, the provider caches commands learned from agent respons
 - **Cache location.** Entries live under `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` (directories `0700`, files `0600`). Anyone who can write there can make the provider execute arbitrary commands. Never point `TF_AI_CACHE_DIR` at a location shared across trust boundaries.
 
 Mitigations: keep `fast_path` disabled (the default) for sensitive environments, disable the cache globally with `TF_AI_CACHE_DIR=off`, and delete the cache directory to force the agent to re-learn.
-
-## Plans answered from the cache skip semantic validation
-
-When every configured property key is already covered by a cached entry's `known_keys` / `immutable_paths`, `PlanResourceChange` is answered locally without calling the agent. Only key coverage and immutable-field changes are evaluated: **values are not semantically validated** (for example an out-of-range number), so invalid values surface at apply time instead of plan time.

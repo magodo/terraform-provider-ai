@@ -64,21 +64,6 @@ func writeOnlyProperties(ctx context.Context, config tfsdk.Config, props types.D
 	return writeOnlyInput{values: values, mask: mask}
 }
 
-// mergeWriteOnly deep-merges the write-only values into the readable
-// properties, which feed the fast-path payload placeholders. As the prior
-// properties never contain them, {{patch_json}} always includes them too.
-func mergeWriteOnly(props, values json.RawMessage) (json.RawMessage, error) {
-	base, err := decodeJSONMap(props)
-	if err != nil {
-		return nil, err
-	}
-	overlay, err := decodeJSONMap(values)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(deepMergeObjects(base, overlay))
-}
-
 // stripWriteOnly removes the paths in mask from the raw JSON object.
 func stripWriteOnly(raw, mask json.RawMessage) (json.RawMessage, error) {
 	if len(mask) == 0 || !protocol.IsJSONObject(raw) {
@@ -109,7 +94,7 @@ func removeWriteOnly(obj, fields map[string]any) {
 }
 
 // fastPathLeaksWriteOnly reports whether any write-only string value appears
-// literally in the fast-path recipe (commands or notes), so it is not cached.
+// literally in the learned fast-path data (e.g. notes), so it is not cached.
 func fastPathLeaksWriteOnly(values json.RawMessage, fp *protocol.FastPath) bool {
 	if values == nil || fp == nil {
 		return false

@@ -7,7 +7,7 @@ description: |-
 
   Terraform tracks managed keys in `properties` via an ownership mask stored in private state: unmanaged remote fields remain visible in `output` without causing drift, and removing a key from `properties` relinquishes ownership without resetting the remote value.
 
-  By default (`flexible_properties = false`), `properties` is projected strictly from `output` by exact key path. Opting in to `flexible_properties = true` lets the agent map custom key shapes between `properties` and `output` (bypassing raw-output fast-path plan/read/create/update).
+  By default (`flexible_properties = false`), `properties` is projected strictly from `output` by exact key path. Opting in to `flexible_properties = true` lets the agent map custom key shapes between `properties` and `output` (bypassing the fast-path read).
 
   Supports import both by deterministic `id` string and by `identity` (`id`, `kind`, `parent_id`, and arbitrary `key=value` `attributes`). In both modes, 0 matches, >1 matches, or any ambiguity across kinds or scopes fails with an error. Adopting configured `properties` that already match the imported `output` completes in-place with zero remote writes.
 ---
@@ -18,7 +18,7 @@ A single remote object managed by an AI agent.
 
 Terraform tracks managed keys in `properties` via an ownership mask stored in private state: unmanaged remote fields remain visible in `output` without causing drift, and removing a key from `properties` relinquishes ownership without resetting the remote value.
 
-By default (`flexible_properties = false`), `properties` is projected strictly from `output` by exact key path. Opting in to `flexible_properties = true` lets the agent map custom key shapes between `properties` and `output` (bypassing raw-output fast-path plan/read/create/update).
+By default (`flexible_properties = false`), `properties` is projected strictly from `output` by exact key path. Opting in to `flexible_properties = true` lets the agent map custom key shapes between `properties` and `output` (bypassing the fast-path read).
 
 Supports import both by deterministic `id` string and by `identity` (`id`, `kind`, `parent_id`, and arbitrary `key=value` `attributes`). In both modes, 0 matches, >1 matches, or any ambiguity across kinds or scopes fails with an error. Adopting configured `properties` that already match the imported `output` completes in-place with zero remote writes.
 
@@ -90,7 +90,7 @@ resource "ai_resource" "storage" {
 
 ### Optional
 
-- `fast_path` (Boolean) Enable or disable deterministic fast-path caching for this resource (overrides provider fast_path; defaults to false). When enabled, plans answered from the cache check only key coverage and immutable fields (values are not semantically validated until apply), and cached commands run without agent review.
+- `fast_path` (Boolean) Enable or disable deterministic fast-path caching for this resource (overrides provider fast_path; defaults to false). When enabled, refreshes run a cached read command without agent review. Plans and writes always go through the agent, which receives notes learned from earlier calls.
 - `flexible_properties` (Boolean) Allow user-defined property naming/structure mapped by the agent via new_state.properties (overrides provider flexible_properties; defaults to false, meaning strict exact-key projection from new_state.output).
 - `parent_id` (String) Optional identifier of the parent scope or container for this object.
 

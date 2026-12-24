@@ -62,7 +62,7 @@ func (p *aiProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *p
 			},
 			"fast_path": schema.BoolAttribute{
 				Optional:            true,
-				MarkdownDescription: "Enable deterministic fast-path caching for resources, data sources, and actions by default (defaults to `false`; overridden by per-resource, per-data-source, or per-action `fast_path`). Cache location defaults to `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` and can be overridden via `TF_AI_CACHE_DIR` (or set to `off` to disable globally). Cached commands run without agent review, and plans answered from the cache skip semantic validation of values.",
+				MarkdownDescription: "Enable deterministic fast-path caching for resources, data sources, and actions by default (defaults to `false`; overridden by per-resource, per-data-source, or per-action `fast_path`). Cache location defaults to `$XDG_CACHE_HOME/terraform-provider-ai/fastpath` and can be overridden via `TF_AI_CACHE_DIR` (or set to `off` to disable globally). Only reads run cached commands, without agent review. Plans, writes, and actions always go through the agent, which receives notes learned from earlier calls.",
 			},
 			"flexible_properties": schema.BoolAttribute{
 				Optional:            true,

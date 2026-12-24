@@ -26,6 +26,7 @@ type accAgentLogEntry struct {
 	Method      string `json:"method"`
 	HasFallback bool   `json:"has_fallback"`
 	HasFeedback bool   `json:"has_feedback"`
+	HasNotes    bool   `json:"has_notes"`
 }
 
 func TestMain(m *testing.M) {
@@ -468,141 +469,88 @@ resource "ai_resource" "storage" {
 	})
 }
 
-// TestAccResourceFastPathLifecycleAndFallback exercises full fast-path learning,
-// zero-agent-call Plan/Read/Create/Update hits, and automatic fallback with
-// fallback_error when a cached command fails.
-func TestAccResourceFastPathLifecycleAndFallback(t *testing.T) {
+// TestAccResourceFastPathReadAndFallback exercises cached reads with zero agent
+// calls, writes through the agent with the cached notes, and automatic
+// fallback with fallback_error when a cached read fails.
+func TestAccResourceFastPathReadAndFallback(t *testing.T) {
 	h := newAccHarness(t)
+
+	widgets := func(colorTwo string) string {
+		cfg := h.providerBlock(true, false) + `
+resource "ai_resource" "one" {
+  parent_id = "/scopes/prod"
+  kind      = "widget"
+  properties = {
+    name  = "w1"
+    color = "blue"
+  }
+}
+`
+		if colorTwo != "" {
+			cfg += fmt.Sprintf(`
+resource "ai_resource" "two" {
+  parent_id = "/scopes/prod"
+  kind      = "widget"
+  properties = {
+    name  = "w2"
+    color = %q
+  }
+}
+`, colorTwo)
+		}
+		return cfg
+	}
+	// Reads of existing widgets hit the cache; each write goes to the agent
+	// exactly once, with the notes learned from earlier calls.
+	checkCalls := func(wantWrites int) resource.TestCheckFunc {
+		return func(_ *terraform.State) error {
+			writes := 0
+			for _, e := range h.agentCalls() {
+				switch e.Method {
+				case "ReadResource":
+					return fmt.Errorf("expected cached reads, got agent calls %+v", h.agentCalls())
+				case "ApplyResourceChange":
+					writes++
+					if !e.HasNotes {
+						return fmt.Errorf("expected cached notes in every agent write, got %+v", h.agentCalls())
+					}
+				}
+			}
+			if writes != wantWrites {
+				return fmt.Errorf("expected %d agent writes, got %+v", wantWrites, h.agentCalls())
+			}
+			return nil
+		}
+	}
 
 	resource.ParallelTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: accProtoV6ProviderFactories(),
 		CheckDestroy:             accCheckAllDestroyed(h.backend),
 		Steps: []resource.TestStep{
-			// 1. Cold create: learns read_command, create_command, immutable_paths, known_keys.
+			// 1. Cold create: learns read_command and notes.
+			{Config: widgets("")},
+			// 2. Refresh `one` from the cache; create `two` through the agent.
 			{
-				Config: h.providerBlock(true, false) + `
-resource "ai_resource" "one" {
-  parent_id = "/scopes/prod"
-  kind      = "widget"
-  properties = {
-    name  = "w1"
-    color = "blue"
-  }
-}
-`,
+				PreConfig: h.resetAgentLog,
+				Config:    widgets("green"),
+				Check:     checkCalls(1),
 			},
-			// 2. Refresh `one` + create `two` of same kind -> 0 agent calls (fast-path plan, read, create!).
+			// 3. Updates go through the agent too.
 			{
-				PreConfig: func() {
-					h.resetAgentLog()
-				},
-				Config: h.providerBlock(true, false) + `
-resource "ai_resource" "one" {
-  parent_id = "/scopes/prod"
-  kind      = "widget"
-  properties = {
-    name  = "w1"
-    color = "blue"
-  }
-}
-
-resource "ai_resource" "two" {
-  parent_id = "/scopes/prod"
-  kind      = "widget"
-  properties = {
-    name  = "w2"
-    color = "green"
-  }
-}
-`,
-				Check: func(_ *terraform.State) error {
-					if calls := h.agentCalls(); len(calls) != 0 {
-						return fmt.Errorf("expected 0 agent calls on warm fast-path read/plan/create, got %+v", calls)
-					}
-					return nil
-				},
-			},
-			// 3. First update learns update_command via agent.
-			{
-				Config: h.providerBlock(true, false) + `
-resource "ai_resource" "one" {
-  parent_id = "/scopes/prod"
-  kind      = "widget"
-  properties = {
-    name  = "w1"
-    color = "red"
-  }
-}
-
-resource "ai_resource" "two" {
-  parent_id = "/scopes/prod"
-  kind      = "widget"
-  properties = {
-    name  = "w2"
-    color = "green"
-  }
-}
-`,
-			},
-			// 4. Second update hits cached update_command -> 0 agent calls!
-			{
-				PreConfig: func() {
-					h.resetAgentLog()
-				},
-				Config: h.providerBlock(true, false) + `
-resource "ai_resource" "one" {
-  parent_id = "/scopes/prod"
-  kind      = "widget"
-  properties = {
-    name  = "w1"
-    color = "red"
-  }
-}
-
-resource "ai_resource" "two" {
-  parent_id = "/scopes/prod"
-  kind      = "widget"
-  properties = {
-    name  = "w2"
-    color = "yellow"
-  }
-}
-`,
-				Check: func(_ *terraform.State) error {
-					if calls := h.agentCalls(); len(calls) != 0 {
-						return fmt.Errorf("expected 0 agent calls on warm fast-path update, got %+v", calls)
-					}
-					return nil
-				},
+				PreConfig: h.resetAgentLog,
+				Config:    widgets("yellow"),
+				Check:     checkCalls(1),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue("ai_resource.two", tfjsonpath.New("properties").AtMapKey("color"), knownvalue.StringExact("yellow")),
 				},
 			},
-			// 5. Inject a one-shot 500 on GET -> fast-path read fails, falls back to agent with fallback_error, and succeeds!
+			// 4. Inject a one-shot 500 on GET -> fast-path read fails, falls back to agent with fallback_error, and succeeds!
 			{
 				PreConfig: func() {
 					h.resetAgentLog()
 					h.backend.FailNextRequest("GET", "/scopes/prod/widget/w1", 500)
 				},
-				Config: h.providerBlock(true, false) + `
-resource "ai_resource" "one" {
-  parent_id = "/scopes/prod"
-  kind      = "widget"
-  properties = {
-    name  = "w1"
-    color = "red"
-  }
-}
-
-resource "ai_resource" "two" {
-  parent_id = "/scopes/prod"
-  kind      = "widget"
-  properties = {
-    name  = "w2"
-    color = "yellow"
-  }
-}
-`,
+				Config: widgets("yellow"),
 				Check: func(_ *terraform.State) error {
 					sawFallback := false
 					for _, e := range h.agentCalls() {
@@ -863,10 +811,10 @@ resource "ai_resource" "dup_by_ident" {
 	})
 }
 
-// TestAccActionTriggerAndFastPath exercises Terraform 1.14+ action "ai_action"
-// via lifecycle action_trigger (after_create + after_update), fast-path
-// invoke_command reuse, and error diagnostic propagation.
-func TestAccActionTriggerAndFastPath(t *testing.T) {
+// TestAccActionTriggerAndNotes exercises Terraform 1.14+ action "ai_action"
+// via lifecycle action_trigger (after_create + after_update), reuse of the
+// learned fast-path notes, and error diagnostic propagation.
+func TestAccActionTriggerAndNotes(t *testing.T) {
 	h := newAccHarness(t)
 
 	resource.ParallelTest(t, resource.TestCase{
@@ -902,7 +850,7 @@ action "ai_action" "blank" {
 `,
 				ExpectError: regexp.MustCompile(`action must be a non-empty string`),
 			},
-			// 2. Create resource -> triggers after_create action via agent and learns invoke_command.
+			// 2. Create resource -> triggers after_create action via agent and learns notes.
 			{
 				Config: h.providerBlock(true, false) + `
 resource "ai_resource" "app" {
@@ -942,7 +890,7 @@ action "ai_action" "notify" {
 					return nil
 				},
 			},
-			// 2. Update resource -> triggers after_update action via cached fast-path invoke_command (0 agent InvokeAction calls!).
+			// 3. Update resource -> triggers after_update action via the agent, which receives the learned notes.
 			{
 				PreConfig: func() {
 					h.resetAgentLog()
@@ -979,13 +927,15 @@ action "ai_action" "notify" {
 					if len(calls) != 2 {
 						return fmt.Errorf("expected 2 total action calls after update, got %+v", calls)
 					}
-					if n := h.countAgentCalls("InvokeAction"); n != 0 {
-						return fmt.Errorf("expected 0 agent InvokeAction calls on warm fast-path, got %d (calls=%+v)", n, h.agentCalls())
+					for _, e := range h.agentCalls() {
+						if e.Method == "InvokeAction" && e.HasNotes {
+							return nil
+						}
 					}
-					return nil
+					return fmt.Errorf("expected an agent InvokeAction call with cached notes, got %+v", h.agentCalls())
 				},
 			},
-			// 3. Action failure surfaces as ERROR diagnostic.
+			// 4. Action failure surfaces as ERROR diagnostic.
 			{
 				Config: h.providerBlock(false, false) + `
 resource "ai_resource" "app" {

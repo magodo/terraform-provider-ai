@@ -31,46 +31,29 @@ type ProviderContext struct {
 	Prompt   string          `json:"prompt,omitempty"`
 }
 
-// FastPath carries learned deterministic execution templates and compact
-// platform context for a (provider_context, kind) pair.
+// FastPath carries a learned deterministic read command and compact platform
+// context for a (provider_context, kind) pair. Writes always go through the
+// agent; notes learned from them are passed back as hints.
 type FastPath struct {
 	// ReadCommand is a shell-free argv template referencing {{id}} or
 	// {{output.<path>}} that prints the full state-safe remote JSON object on exit 0.
 	ReadCommand []string `json:"read_command,omitempty"`
 
-	// CreateCommand is a shell-free argv template referencing {{properties_json}}
-	// that creates the remote object and prints its JSON representation on exit 0.
-	CreateCommand []string `json:"create_command,omitempty"`
-
-	// UpdateCommand is a shell-free argv template referencing {{id}} or
-	// {{output.<path>}} and a whole-payload placeholder ({{patch_json}},
-	// {{merged_json}}, or {{properties_json}}) that updates the object in place on exit 0.
-	UpdateCommand []string `json:"update_command,omitempty"`
-
-	// DeleteCommand is a shell-free argv template referencing at least one
-	// instance placeholder that deletes the remote object on exit 0.
-	DeleteCommand []string `json:"delete_command,omitempty"`
-
-	// InvokeCommand is a shell-free argv template used by ai_action to execute
-	// an imperative action deterministically on exit 0.
-	InvokeCommand []string `json:"invoke_command,omitempty"`
-
-	// IDPath is the dot-separated path to the stable resource ID inside the
-	// JSON object returned by CreateCommand (defaults to "id").
+	// IDPath is the dot-separated path to the stable ID inside the JSON object
+	// returned by a singular data source's ReadCommand (defaults to "id").
 	IDPath string `json:"id_path,omitempty"`
-
-	// ImmutablePaths lists property paths (at least 2 steps, starting with
-	// "properties") whose modification on an existing object requires replacement.
-	ImmutablePaths []AttributePath `json:"immutable_paths,omitempty"`
-
-	// KnownKeys lists validated property paths (at least 2 steps, starting with
-	// "properties"). PlanResourceChange fast-path runs only when every configured
-	// property key is covered by KnownKeys or ImmutablePaths.
-	KnownKeys []AttributePath `json:"known_keys,omitempty"`
 
 	// Notes holds compact, non-secret learned platform notes (API version,
 	// working commands, ID/body format) passed to future LLM calls for this kind.
 	Notes string `json:"notes,omitempty"`
+}
+
+// UnmarshalJSON ignores unknown fields, so optional fast_path metadata (e.g.
+// fields of older cache files or unrequested agent output) never fails an RPC
+// response that is otherwise decoded strictly.
+func (f *FastPath) UnmarshalJSON(data []byte) error {
+	type plain FastPath
+	return json.Unmarshal(data, (*plain)(f))
 }
 
 // FastPathContext provides previously learned fast-path data to the agent and,

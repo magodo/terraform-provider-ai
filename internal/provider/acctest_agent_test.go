@@ -142,6 +142,7 @@ func runMockAgent(args []string) int {
 			Method:      env.Method,
 			HasFallback: env.FastPathContext != nil && env.FastPathContext.FallbackError != "",
 			HasFeedback: env.Feedback != "",
+			HasNotes:    env.FastPathContext != nil && env.FastPathContext.Cached != nil && env.FastPathContext.Cached.Notes != "",
 		}
 		if line, err := json.Marshal(entry); err == nil {
 			if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
@@ -293,26 +294,6 @@ func mockAsMap(raw json.RawMessage) map[string]any {
 	return m
 }
 
-func mockKnownKeys(props map[string]any) []protocol.AttributePath {
-	keys := make([]string, 0, len(props))
-	for k := range props {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	out := make([]protocol.AttributePath, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, protocol.AttributePath{"properties", k})
-	}
-	return out
-}
-
-func mockImmutablePaths() []protocol.AttributePath {
-	return []protocol.AttributePath{
-		{"properties", "name"},
-		{"properties", "region"},
-	}
-}
-
 func mockHandlePlan(rawReq json.RawMessage, enableFP, flexible bool) protocol.PlanResourceChangeResponse {
 	var req protocol.PlanResourceChangeRequest
 	_ = json.Unmarshal(rawReq, &req)
@@ -357,11 +338,7 @@ func mockHandlePlan(rawReq json.RawMessage, enableFP, flexible bool) protocol.Pl
 		resp.Unchanged = reflect.DeepEqual(mockFoldCase(priorProps), mockFoldCase(props))
 	}
 	if enableFP {
-		resp.FastPath = &protocol.FastPath{
-			ImmutablePaths: mockImmutablePaths(),
-			KnownKeys:      mockKnownKeys(props),
-			Notes:          "name and region are immutable",
-		}
+		resp.FastPath = &protocol.FastPath{Notes: "name and region are immutable"}
 	}
 	return resp
 }
@@ -437,14 +414,7 @@ func mockHandleApply(rawReq json.RawMessage, baseURL, selfExe string, enableFP, 
 				Diagnostics: []protocol.Diagnostic{{Severity: "ERROR", Summary: fmt.Sprintf("Delete failed (%d)", status), Detail: fmt.Sprint(data)}},
 			}
 		}
-		resp := protocol.ApplyResourceChangeResponse{NewState: json.RawMessage("null")}
-		if enableFP {
-			resp.FastPath = &protocol.FastPath{
-				DeleteCommand: []string{selfExe, "--mock-http", "DELETE", "{{settings.base_url}}{{id}}"},
-				ReadCommand:   []string{selfExe, "--mock-http", "GET", "{{settings.base_url}}{{id}}"},
-			}
-		}
-		return resp
+		return protocol.ApplyResourceChangeResponse{NewState: json.RawMessage("null")}
 	}
 
 	props, _ := planned["properties"].(map[string]any)
@@ -452,7 +422,7 @@ func mockHandleApply(rawReq json.RawMessage, baseURL, selfExe string, enableFP, 
 	parentID, _ := planned["parent_id"].(string)
 	remoteBody := mockToRemotePayload(props, flexible)
 	if wo, ok := mockAsMap(req.Config)["properties_wo"].(map[string]any); ok {
-		remoteBody = deepMergeObjects(remoteBody, wo)
+		remoteBody = mockDeepMerge(remoteBody, wo)
 	}
 
 	// CREATE
@@ -480,21 +450,7 @@ func mockHandleApply(rawReq json.RawMessage, baseURL, selfExe string, enableFP, 
 		rsJSON, _ := json.Marshal(rs)
 		resp := protocol.ApplyResourceChangeResponse{NewState: rsJSON}
 		if enableFP && !flexible {
-			createURL := "{{settings.base_url}}/scopes/default/{{kind}}"
-			if parentID != "" {
-				createURL = "{{settings.base_url}}{{parent_id}}/{{kind}}"
-			}
-			resp.FastPath = &protocol.FastPath{
-				CreateCommand: []string{
-					selfExe, "--mock-http", "POST", createURL,
-					"--header", "If-None-Match: *",
-					"--body", "{{properties_json}}",
-				},
-				ReadCommand:    []string{selfExe, "--mock-http", "GET", "{{settings.base_url}}{{id}}"},
-				IDPath:         "id",
-				ImmutablePaths: mockImmutablePaths(),
-				KnownKeys:      mockKnownKeys(props),
-			}
+			resp.FastPath = mockApplyFastPath(selfExe)
 		}
 		return resp
 	}
@@ -522,17 +478,35 @@ func mockHandleApply(rawReq json.RawMessage, baseURL, selfExe string, enableFP, 
 	rsJSON, _ := json.Marshal(rs)
 	resp := protocol.ApplyResourceChangeResponse{NewState: rsJSON}
 	if enableFP && !flexible {
-		resp.FastPath = &protocol.FastPath{
-			UpdateCommand: []string{
-				selfExe, "--mock-http", "PATCH", "{{settings.base_url}}{{id}}",
-				"--body", "{{patch_json}}",
-			},
-			ReadCommand:    []string{selfExe, "--mock-http", "GET", "{{settings.base_url}}{{id}}"},
-			ImmutablePaths: mockImmutablePaths(),
-			KnownKeys:      mockKnownKeys(props),
-		}
+		resp.FastPath = mockApplyFastPath(selfExe)
 	}
 	return resp
+}
+
+// mockApplyFastPath is what the mock agent learns from a create or update:
+// a read_command and notes, as writes are never cached.
+func mockApplyFastPath(selfExe string) *protocol.FastPath {
+	return &protocol.FastPath{
+		ReadCommand: []string{selfExe, "--mock-http", "GET", "{{settings.base_url}}{{id}}"},
+		Notes:       "PUT {scope}/{kind}/{name} to create, PATCH {id} to update",
+	}
+}
+
+func mockDeepMerge(base, overlay map[string]any) map[string]any {
+	out := make(map[string]any, len(base)+len(overlay))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range overlay {
+		baseSub, baseIsObj := out[k].(map[string]any)
+		overSub, overIsObj := v.(map[string]any)
+		if baseIsObj && overIsObj {
+			out[k] = mockDeepMerge(baseSub, overSub)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 func mockHandleImport(rawReq json.RawMessage, baseURL, selfExe string, enableFP bool) protocol.ImportResourceStateResponse {
@@ -804,18 +778,7 @@ func mockHandleInvokeAction(rawReq json.RawMessage, baseURL, selfExe string, ena
 		Output:  outJSON,
 	}
 	if enableFP {
-		cmdURL := "{{settings.base_url}}/actions/{{action}}"
-		if targetID != "" {
-			cmdURL = "{{settings.base_url}}{{target_id}}/actions/{{action}}"
-		}
-		bodyArg := "{}"
-		if len(params) > 0 {
-			bodyArg = "{{parameters_json}}"
-		}
-		resp.FastPath = &protocol.FastPath{
-			InvokeCommand: []string{selfExe, "--mock-http", "POST", cmdURL, "--body", bodyArg},
-			Notes:         "POST action endpoint",
-		}
+		resp.FastPath = &protocol.FastPath{Notes: "POST action endpoint"}
 	}
 	return resp
 }

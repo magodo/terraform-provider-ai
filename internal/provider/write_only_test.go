@@ -94,39 +94,32 @@ resource "ai_resource" "example" {
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 				Check:            check(first, 1, 1),
 			},
-			// An unrelated update must not replay the secret. It learns a PATCH recipe.
+			// An unrelated update must not replay the secret.
 			{Config: config("b", second, 1), Check: check(first, 2, 1)},
-			// The first rotation reuses the PATCH learned from the label update.
+			// A version-only change applies the new value through the agent.
 			{
 				PreConfig: h.resetAgentLog,
 				Config:    config("b", second, 2),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction("ai_resource.example", plancheck.ResourceActionUpdate),
 				}},
-				Check: resource.ComposeTestCheckFunc(check(second, 3, 2), checkWrites(0)),
+				Check: resource.ComposeTestCheckFunc(check(second, 3, 2), checkWrites(1)),
 			},
-			// A warm, version-only PATCH must contain the new value, not the old one.
-			{
-				PreConfig: h.resetAgentLog,
-				Config:    config("b", first, 3),
-				Check:     resource.ComposeTestCheckFunc(check(first, 4, 3), checkWrites(0)),
-			},
-			// Recreate from the cached POST with a different password. A refresh
-			// may need the agent to verify the 404; the write must not.
+			// Recreate with a different password after an out-of-band delete.
 			{
 				PreConfig: func() {
 					h.resetAgentLog()
 					h.backend.DeleteOutOfBand("/scopes/prod/app/demo")
 				},
-				Config: config("b", second, 3),
-				Check:  resource.ComposeTestCheckFunc(check(second, 1, 3), checkWrites(0)),
+				Config: config("b", first, 3),
+				Check:  resource.ComposeTestCheckFunc(check(first, 1, 3), checkWrites(1)),
 			},
-			// The cached create must have saved the mask: even an unrelated PATCH
-			// that echoes the previous password must not leak it into state.
+			// The create must have saved the mask: even an unrelated PATCH that
+			// echoes the previous password must not leak it into state.
 			{
 				PreConfig: h.resetAgentLog,
-				Config:    config("c", first, 3),
-				Check:     resource.ComposeTestCheckFunc(check(second, 2, 3), checkWrites(0)),
+				Config:    config("c", second, 3),
+				Check:     resource.ComposeTestCheckFunc(check(first, 2, 3), checkWrites(1)),
 			},
 			// Removing both arguments must not clear the password or issue a PATCH.
 			{
@@ -140,33 +133,10 @@ resource "ai_resource" "example" {
   }
 }
 `,
-				Check: check(second, 2, 0),
+				Check: check(first, 2, 0),
 			},
 		},
 	})
-}
-
-func TestWriteOnlyPayloadPlaceholders(t *testing.T) {
-	props, err := mergeWriteOnly(json.RawMessage(`{"profile":{"name":"one","tier":2}}`), json.RawMessage(`{"profile":{"password":"new"}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	vars := fastPathVars{
-		ID:              "/items/one",
-		Properties:      props,
-		PriorProperties: json.RawMessage(`{"profile":{"name":"one","tier":1}}`),
-		Output:          json.RawMessage(`{"profile":{"extra":true,"name":"one","tier":1}}`),
-	}
-	for placeholder, want := range map[string]string{
-		"{{properties_json}}": `{"profile":{"name":"one","password":"new","tier":2}}`,
-		"{{patch_json}}":      `{"profile":{"password":"new","tier":2}}`,
-		"{{merged_json}}":     `{"profile":{"extra":true,"name":"one","password":"new","tier":2}}`,
-	} {
-		argv, err := resolveFastPathArgsFor([]string{"tool", "{{id}}", placeholder}, cmdKindUpdate, vars)
-		if err != nil || argv[1] != want {
-			t.Errorf("%s: got %v, err=%v, want %s", placeholder, argv, err, want)
-		}
-	}
 }
 
 func TestFastPathLeaksWriteOnly(t *testing.T) {
@@ -175,8 +145,8 @@ func TestFastPathLeaksWriteOnly(t *testing.T) {
 		fp   protocol.FastPath
 		want bool
 	}{
-		{protocol.FastPath{UpdateCommand: []string{"tool", "{{patch_json}}"}}, false},
-		{protocol.FastPath{UpdateCommand: []string{"tool", `--password=a"b`}}, true},
+		{protocol.FastPath{ReadCommand: []string{"tool", "{{id}}"}, Notes: "PATCH the whole body"}, false},
+		{protocol.FastPath{ReadCommand: []string{"tool", "{{id}}", `--password=a"b`}}, true},
 		{protocol.FastPath{Notes: `password is a"b`}, true},
 	} {
 		if got := fastPathLeaksWriteOnly(values, &tt.fp); got != tt.want {

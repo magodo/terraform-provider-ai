@@ -368,7 +368,7 @@ func (d *aiDataSource) cacheFastPath(ctx context.Context, scope fastPathScope, f
 	if err != nil {
 		return
 	}
-	saveFastPathEntry(ctx, pctx, scope, &toSave, nil)
+	saveFastPathEntry(ctx, pctx, scope, &toSave)
 }
 
 func (d *aiDataSource) invokeRPC(

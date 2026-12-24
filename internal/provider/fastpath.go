@@ -11,13 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/magodo/terraform-plugin-framework-helper/dynamic"
@@ -41,17 +39,6 @@ var (
 	}
 
 	fastPathKeyLocks sync.Map // map[string]*sync.Mutex
-
-	// Backoff delays used to confirm absence via read_command after delete_command
-	// exits 0. Immediate check runs first, then these delays on retries.
-	fastPathDeletePollDelays = []time.Duration{
-		500 * time.Millisecond,
-		1 * time.Second,
-		2 * time.Second,
-		4 * time.Second,
-		4 * time.Second,
-		4 * time.Second,
-	}
 )
 
 type fastPathCacheFile struct {
@@ -59,6 +46,21 @@ type fastPathCacheFile struct {
 	Scope  string `json:"scope,omitempty"`
 	Prompt string `json:"prompt,omitempty"`
 	protocol.FastPath
+}
+
+// UnmarshalJSON decodes the file's own fields as well, which the promoted
+// FastPath.UnmarshalJSON would otherwise skip.
+func (f *fastPathCacheFile) UnmarshalJSON(data []byte) error {
+	var meta struct {
+		Kind   string `json:"kind"`
+		Scope  string `json:"scope"`
+		Prompt string `json:"prompt"`
+	}
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return err
+	}
+	f.Kind, f.Scope, f.Prompt = meta.Kind, meta.Scope, meta.Prompt
+	return json.Unmarshal(data, &f.FastPath)
 }
 
 // fastPathScope identifies a cache entry within a provider context.
@@ -295,22 +297,19 @@ func fastPathFileLocation(pctx protocol.ProviderContext, scope fastPathScope) (d
 type commandKind int
 
 const (
-	cmdKindReadOrDelete commandKind = iota
+	cmdKindRead commandKind = iota
 	cmdKindDataRead
-	cmdKindCreate
-	cmdKindUpdate
-	cmdKindActionInvoke
 )
 
 // validateCommandTemplate ensures a cached command template is a direct,
 // shell-free argv parameterized appropriately for its operation.
 func validateCommandTemplate(cmd []string) error {
-	return validateCommandTemplateFor(cmd, cmdKindReadOrDelete)
+	return validateCommandTemplateFor(cmd, cmdKindRead)
 }
 
 func validateCommandTemplateFor(cmd []string, ck commandKind) error {
 	minLen := 2
-	if ck == cmdKindDataRead || ck == cmdKindActionInvoke {
+	if ck == cmdKindDataRead {
 		minLen = 1
 	}
 	if len(cmd) < minLen {
@@ -326,7 +325,6 @@ func validateCommandTemplateFor(cmd []string, ck commandKind) error {
 	}
 
 	hasInstanceRef := false
-	hasPayloadRef := false
 	for i, arg := range cmd {
 		if strings.ContainsRune(arg, 0) {
 			return errors.New("command must not contain NUL bytes")
@@ -336,15 +334,6 @@ func validateCommandTemplateFor(cmd []string, ck commandKind) error {
 		}
 		for _, m := range placeholderPattern.FindAllStringSubmatch(arg, -1) {
 			name := m[1]
-			if ck == cmdKindActionInvoke {
-				switch {
-				case name == "action", name == "target_id", name == "kind", name == "parameters_json",
-					strings.HasPrefix(name, "parameters."), strings.HasPrefix(name, "settings."):
-				default:
-					return fmt.Errorf("unsupported action command placeholder %q", m[0])
-				}
-				continue
-			}
 			switch {
 			case name == "id", strings.HasPrefix(name, "output."):
 				hasInstanceRef = true
@@ -353,16 +342,6 @@ func validateCommandTemplateFor(cmd []string, ck commandKind) error {
 					return fmt.Errorf("placeholder %q is only allowed in data source read_command", m[0])
 				}
 				hasInstanceRef = true
-			case name == "properties_json":
-				if ck != cmdKindCreate && ck != cmdKindUpdate {
-					return fmt.Errorf("payload placeholder %q is not allowed in read/delete command", m[0])
-				}
-				hasPayloadRef = true
-			case name == "patch_json", name == "merged_json":
-				if ck != cmdKindUpdate {
-					return fmt.Errorf("payload placeholder %q is only allowed in update_command", m[0])
-				}
-				hasPayloadRef = true
 			case name == "kind", name == "parent_id", strings.HasPrefix(name, "settings."):
 				// Allowed scope/context placeholders, but not sufficient on their own.
 			default:
@@ -371,39 +350,11 @@ func validateCommandTemplateFor(cmd []string, ck commandKind) error {
 		}
 	}
 
-	switch ck {
-	case cmdKindReadOrDelete:
-		if !hasInstanceRef {
-			return errors.New("command arguments must reference {{id}} or {{output.<key>}}")
-		}
-	case cmdKindDataRead, cmdKindActionInvoke:
-		// Singleton data sources and actions may have no instance placeholder.
-	case cmdKindCreate:
-		if !hasPayloadRef {
-			return errors.New("create_command must reference {{properties_json}}")
-		}
-	case cmdKindUpdate:
-		if !hasInstanceRef || !hasPayloadRef {
-			return errors.New("update_command must reference {{id}}/{{output.<key>}} and {{patch_json}}/{{merged_json}}/{{properties_json}}")
-		}
+	// Singleton data sources may have no instance placeholder.
+	if ck == cmdKindRead && !hasInstanceRef {
+		return errors.New("command arguments must reference {{id}} or {{output.<key>}}")
 	}
 	return nil
-}
-
-func validatePropertyPath(p protocol.AttributePath) bool {
-	if len(p) < 2 || p[0] != "properties" {
-		return false
-	}
-	for _, seg := range p {
-		if strings.TrimSpace(seg) == "" {
-			return false
-		}
-	}
-	return true
-}
-
-func sanitizeFastPathFor(fp *protocol.FastPath, isDataSource bool) (*protocol.FastPath, bool) {
-	return sanitizeFastPathForScope(fp, fastPathScope{IsDataSource: isDataSource})
 }
 
 func sanitizeFastPathForScope(fp *protocol.FastPath, scope fastPathScope) (*protocol.FastPath, bool) {
@@ -413,56 +364,19 @@ func sanitizeFastPathForScope(fp *protocol.FastPath, scope fastPathScope) (*prot
 	out := &protocol.FastPath{}
 	hasAny := false
 
-	if scope.IsAction {
-		if len(fp.InvokeCommand) > 0 && validateCommandTemplateFor(fp.InvokeCommand, cmdKindActionInvoke) == nil {
-			out.InvokeCommand = slices.Clone(fp.InvokeCommand)
+	if !scope.IsAction {
+		readKind := cmdKindRead
+		if scope.IsDataSource {
+			readKind = cmdKindDataRead
+		}
+		if len(fp.ReadCommand) > 0 && validateCommandTemplateFor(fp.ReadCommand, readKind) == nil {
+			out.ReadCommand = slices.Clone(fp.ReadCommand)
 			hasAny = true
 		}
-		if notes := strings.TrimSpace(fp.Notes); notes != "" {
-			if len(notes) > fastPathMaxNotesBytes {
-				notes = notes[:fastPathMaxNotesBytes]
-			}
-			out.Notes = notes
-			hasAny = true
-		}
-		return out, hasAny
 	}
-
-	readKind := cmdKindReadOrDelete
-	if scope.IsDataSource {
-		readKind = cmdKindDataRead
-	}
-	if len(fp.ReadCommand) > 0 && validateCommandTemplateFor(fp.ReadCommand, readKind) == nil {
-		out.ReadCommand = slices.Clone(fp.ReadCommand)
-		hasAny = true
-	}
-	if !scope.IsDataSource && len(fp.CreateCommand) > 0 && validateCommandTemplateFor(fp.CreateCommand, cmdKindCreate) == nil {
-		out.CreateCommand = slices.Clone(fp.CreateCommand)
-		hasAny = true
-	}
-	if !scope.IsDataSource && len(fp.UpdateCommand) > 0 && validateCommandTemplateFor(fp.UpdateCommand, cmdKindUpdate) == nil {
-		out.UpdateCommand = slices.Clone(fp.UpdateCommand)
-		hasAny = true
-	}
-	if !scope.IsDataSource && len(fp.DeleteCommand) > 0 && validateCommandTemplateFor(fp.DeleteCommand, cmdKindReadOrDelete) == nil {
-		out.DeleteCommand = slices.Clone(fp.DeleteCommand)
-		hasAny = true
-	}
-	if idPath := strings.TrimSpace(fp.IDPath); idPath != "" && idPathPattern.MatchString(idPath) {
+	if idPath := strings.TrimSpace(fp.IDPath); scope.IsDataSource && idPath != "" && idPathPattern.MatchString(idPath) {
 		out.IDPath = idPath
 		hasAny = true
-	}
-	for _, p := range fp.ImmutablePaths {
-		if validatePropertyPath(p) {
-			out.ImmutablePaths = appendUniquePath(out.ImmutablePaths, p)
-			hasAny = true
-		}
-	}
-	for _, p := range fp.KnownKeys {
-		if validatePropertyPath(p) {
-			out.KnownKeys = appendUniquePath(out.KnownKeys, p)
-			hasAny = true
-		}
 	}
 	if notes := strings.TrimSpace(fp.Notes); notes != "" {
 		if len(notes) > fastPathMaxNotesBytes {
@@ -474,31 +388,11 @@ func sanitizeFastPathForScope(fp *protocol.FastPath, scope fastPathScope) (*prot
 	return out, hasAny
 }
 
-func appendUniquePath(dst []protocol.AttributePath, p protocol.AttributePath) []protocol.AttributePath {
-	for _, existing := range dst {
-		if slices.Equal(existing, p) {
-			return dst
-		}
-	}
-	return append(dst, slices.Clone(p))
-}
-
 func mergeFastPathData(base, incoming *protocol.FastPath) *protocol.FastPath {
 	merged := &protocol.FastPath{}
 	if base != nil {
+		*merged = *base
 		merged.ReadCommand = slices.Clone(base.ReadCommand)
-		merged.CreateCommand = slices.Clone(base.CreateCommand)
-		merged.UpdateCommand = slices.Clone(base.UpdateCommand)
-		merged.DeleteCommand = slices.Clone(base.DeleteCommand)
-		merged.InvokeCommand = slices.Clone(base.InvokeCommand)
-		merged.IDPath = base.IDPath
-		for _, p := range base.ImmutablePaths {
-			merged.ImmutablePaths = appendUniquePath(merged.ImmutablePaths, p)
-		}
-		for _, p := range base.KnownKeys {
-			merged.KnownKeys = appendUniquePath(merged.KnownKeys, p)
-		}
-		merged.Notes = base.Notes
 	}
 	if incoming == nil {
 		return merged
@@ -506,27 +400,8 @@ func mergeFastPathData(base, incoming *protocol.FastPath) *protocol.FastPath {
 	if len(incoming.ReadCommand) > 0 {
 		merged.ReadCommand = slices.Clone(incoming.ReadCommand)
 	}
-	if len(incoming.CreateCommand) > 0 {
-		merged.CreateCommand = slices.Clone(incoming.CreateCommand)
-	}
-	if len(incoming.UpdateCommand) > 0 {
-		merged.UpdateCommand = slices.Clone(incoming.UpdateCommand)
-	}
-	if len(incoming.DeleteCommand) > 0 {
-		merged.DeleteCommand = slices.Clone(incoming.DeleteCommand)
-	}
-	if len(incoming.InvokeCommand) > 0 {
-		merged.InvokeCommand = slices.Clone(incoming.InvokeCommand)
-	}
 	if incoming.IDPath != "" {
 		merged.IDPath = incoming.IDPath
-	}
-	for _, p := range incoming.ImmutablePaths {
-		merged.ImmutablePaths = appendUniquePath(merged.ImmutablePaths, p)
-		merged.KnownKeys = appendUniquePath(merged.KnownKeys, p)
-	}
-	for _, p := range incoming.KnownKeys {
-		merged.KnownKeys = appendUniquePath(merged.KnownKeys, p)
 	}
 	if incoming.Notes != "" {
 		merged.Notes = incoming.Notes
@@ -556,25 +431,14 @@ func loadFastPathEntry(pctx protocol.ProviderContext, scope fastPathScope) (*pro
 	return sanitizeFastPathForScope(&entry.FastPath, scope)
 }
 
-// saveFastPathEntry merges valid fields from fp (and optional validated
-// property keys) into the cached entry for (pctx, scope) under a per-path mutex
-// and cross-process file lock, then atomically renames the cache file. If the
-// stored prompt differs from scope.Prompt, the prior entry is invalidated and
-// replaced in-place.
-func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, scope fastPathScope, fp *protocol.FastPath, validatedPropsJSON json.RawMessage) {
+// saveFastPathEntry merges valid fields from fp into the cached entry for
+// (pctx, scope) under a per-path mutex and cross-process file lock, then
+// atomically renames the cache file. If the stored prompt differs from
+// scope.Prompt, the prior entry is invalidated and replaced in-place.
+func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, scope fastPathScope, fp *protocol.FastPath) {
 	sanitized, hasIncoming := sanitizeFastPathForScope(fp, scope)
 	if !hasIncoming {
 		return
-	}
-
-	// Only auto-augment KnownKeys with the validated properties when the agent
-	// supplied plan/apply fast-path metadata (immutable_paths or known_keys).
-	if (len(sanitized.ImmutablePaths) > 0 || len(sanitized.KnownKeys) > 0) && len(validatedPropsJSON) > 0 {
-		for _, p := range extractPropertyLeafPaths(validatedPropsJSON) {
-			if validatePropertyPath(p) {
-				sanitized.KnownKeys = appendUniquePath(sanitized.KnownKeys, p)
-			}
-		}
 	}
 
 	dir, fileBase, cachePath, ok := fastPathFileLocation(pctx, scope)
@@ -603,7 +467,7 @@ func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, scope
 			prev.Kind == scope.Kind &&
 			(prev.Scope == "" || prev.Scope == fileBase) &&
 			strings.TrimSpace(prev.Prompt) == wantPrompt {
-			existing, _ = sanitizeFastPathFor(&prev.FastPath, scope.IsDataSource)
+			existing, _ = sanitizeFastPathForScope(&prev.FastPath, scope)
 		}
 	}
 
@@ -638,36 +502,26 @@ func saveFastPathEntry(ctx context.Context, pctx protocol.ProviderContext, scope
 	}
 
 	tflog.Debug(ctx, "Updated fast-path cache", map[string]any{
-		"kind":               scope.Kind,
-		"path":               cachePath,
-		"has_read_command":   len(merged.ReadCommand) > 0,
-		"has_create_command": len(merged.CreateCommand) > 0,
-		"has_update_command": len(merged.UpdateCommand) > 0,
-		"has_delete_command": len(merged.DeleteCommand) > 0,
-		"immutable_paths":    len(merged.ImmutablePaths),
-		"known_keys":         len(merged.KnownKeys),
-		"has_notes":          merged.Notes != "",
+		"kind":             scope.Kind,
+		"path":             cachePath,
+		"has_read_command": len(merged.ReadCommand) > 0,
+		"has_notes":        merged.Notes != "",
 	})
 }
 
 // fastPathVars provides the values available for {{...}} substitution in a
 // fast-path command template.
 type fastPathVars struct {
-	ID              string
-	ParentID        string
-	TargetID        string
-	Action          string
-	Kind            string
-	Properties      json.RawMessage
-	PriorProperties json.RawMessage
-	Parameters      json.RawMessage
-	Query           json.RawMessage
-	Output          json.RawMessage
-	Settings        json.RawMessage
+	ID       string
+	ParentID string
+	Kind     string
+	Query    json.RawMessage
+	Output   json.RawMessage
+	Settings json.RawMessage
 }
 
 func resolveFastPathArgs(template []string, vars fastPathVars) ([]string, error) {
-	return resolveFastPathArgsFor(template, cmdKindReadOrDelete, vars)
+	return resolveFastPathArgsFor(template, cmdKindRead, vars)
 }
 
 func resolveFastPathArgsFor(template []string, ck commandKind, vars fastPathVars) ([]string, error) {
@@ -710,39 +564,11 @@ func lookupPlaceholder(name string, vars fastPathVars) (string, error) {
 			return "", errors.New("placeholder {{parent_id}} is empty")
 		}
 		return vars.ParentID, nil
-	case name == "target_id":
-		if vars.TargetID == "" {
-			return "", errors.New("placeholder {{target_id}} is empty")
-		}
-		return vars.TargetID, nil
-	case name == "action":
-		if vars.Action == "" {
-			return "", errors.New("placeholder {{action}} is empty")
-		}
-		return vars.Action, nil
 	case name == "kind":
 		if vars.Kind == "" {
 			return "", errors.New("placeholder {{kind}} is empty")
 		}
 		return vars.Kind, nil
-	case name == "parameters_json":
-		trimmed := bytes.TrimSpace(vars.Parameters)
-		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-			return "", errors.New("placeholder {{parameters_json}} is empty")
-		}
-		var buf bytes.Buffer
-		if err := json.Compact(&buf, trimmed); err != nil {
-			return "", fmt.Errorf("placeholder {{parameters_json}} is not valid JSON: %w", err)
-		}
-		return buf.String(), nil
-	case strings.HasPrefix(name, "parameters."):
-		return lookupJSONScalar(vars.Parameters, strings.TrimPrefix(name, "parameters."))
-	case name == "properties_json":
-		return compactJSONObject(vars.Properties, "{{properties_json}}")
-	case name == "patch_json":
-		return buildPatchJSON(vars.PriorProperties, vars.Output, vars.Properties)
-	case name == "merged_json":
-		return buildMergedJSON(vars.Output, vars.Properties)
 	case strings.HasPrefix(name, "query."):
 		return lookupJSONScalar(vars.Query, strings.TrimPrefix(name, "query."))
 	case strings.HasPrefix(name, "output."):
@@ -752,51 +578,6 @@ func lookupPlaceholder(name string, vars fastPathVars) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported placeholder {{%s}}", name)
 	}
-}
-
-func compactJSONObject(raw json.RawMessage, label string) (string, error) {
-	if !protocol.IsJSONObject(raw) {
-		return "", fmt.Errorf("placeholder %s requires a JSON object", label)
-	}
-	var buf bytes.Buffer
-	if err := json.Compact(&buf, raw); err != nil {
-		return "", fmt.Errorf("compact %s: %w", label, err)
-	}
-	return buf.String(), nil
-}
-
-func buildPatchJSON(priorPropsJSON, priorOutputJSON, planPropsJSON json.RawMessage) (string, error) {
-	planObj, err := decodeJSONMap(planPropsJSON)
-	if err != nil {
-		return "", fmt.Errorf("{{patch_json}} plan properties: %w", err)
-	}
-	baseObj, err := decodeJSONMap(priorPropsJSON)
-	if err != nil {
-		baseObj, _ = decodeJSONMap(priorOutputJSON)
-	}
-	diff := diffJSONObjects(baseObj, planObj)
-	out, err := json.Marshal(diff)
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
-}
-
-func buildMergedJSON(liveOutputJSON, planPropsJSON json.RawMessage) (string, error) {
-	planObj, err := decodeJSONMap(planPropsJSON)
-	if err != nil {
-		return "", fmt.Errorf("{{merged_json}} plan properties: %w", err)
-	}
-	baseObj, err := decodeJSONMap(liveOutputJSON)
-	if err != nil {
-		return "", fmt.Errorf("{{merged_json}} live output: %w", err)
-	}
-	merged := deepMergeObjects(baseObj, planObj)
-	out, err := json.Marshal(merged)
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
 }
 
 func decodeJSONMap(raw json.RawMessage) (map[string]any, error) {
@@ -810,57 +591,6 @@ func decodeJSONMap(raw json.RawMessage) (map[string]any, error) {
 		return nil, err
 	}
 	return m, nil
-}
-
-func diffJSONObjects(prior, planned map[string]any) map[string]any {
-	patch := make(map[string]any)
-	for k, newVal := range planned {
-		oldVal, existed := prior[k]
-		if !existed {
-			patch[k] = newVal
-			continue
-		}
-		oldSub, oldIsObj := oldVal.(map[string]any)
-		newSub, newIsObj := newVal.(map[string]any)
-		if oldIsObj && newIsObj {
-			subDiff := diffJSONObjects(oldSub, newSub)
-			if len(subDiff) > 0 {
-				patch[k] = subDiff
-			}
-			continue
-		}
-		if !reflect.DeepEqual(oldVal, newVal) {
-			patch[k] = newVal
-		}
-	}
-	return patch
-}
-
-func deepMergeObjects(base, overlay map[string]any) map[string]any {
-	out := make(map[string]any, len(base)+len(overlay))
-	for k, v := range base {
-		out[k] = v
-	}
-	for k, v := range overlay {
-		baseSub, baseIsObj := out[k].(map[string]any)
-		overSub, overIsObj := v.(map[string]any)
-		if baseIsObj && overIsObj {
-			out[k] = deepMergeObjects(baseSub, overSub)
-		} else {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-func templateUsesPlaceholder(template []string, name string) bool {
-	target := "{{" + name + "}}"
-	for _, arg := range template[1:] {
-		if strings.Contains(arg, target) {
-			return true
-		}
-	}
-	return false
 }
 
 func lookupJSONScalar(raw json.RawMessage, dotPath string) (string, error) {
@@ -939,7 +669,7 @@ func runFastPathCommandFor(ctx context.Context, template []string, ck commandKin
 // JSON object printed to stdout on exit 0. Any error signals the caller to
 // fall back to the agent.
 func runFastPathRead(ctx context.Context, template []string, vars fastPathVars) (json.RawMessage, error) {
-	raw, err := runFastPathCommandFor(ctx, template, cmdKindReadOrDelete, vars)
+	raw, err := runFastPathCommandFor(ctx, template, cmdKindRead, vars)
 	if err != nil {
 		return nil, err
 	}
@@ -969,139 +699,6 @@ func runFastPathDataRead(ctx context.Context, template []string, vars fastPathVa
 	return json.RawMessage(raw), nil
 }
 
-// runFastPathCreate executes a cached create_command template and returns the
-// created object's ID and JSON representation.
-func runFastPathCreate(ctx context.Context, entry *protocol.FastPath, vars fastPathVars) (id string, outputJSON json.RawMessage, err error) {
-	raw, err := runFastPathCommandFor(ctx, entry.CreateCommand, cmdKindCreate, vars)
-	if err != nil {
-		return "", nil, fmt.Errorf("create_command failed: %w", err)
-	}
-	if !protocol.IsJSONObject(raw) {
-		return "", nil, errors.New("create_command stdout was not a JSON object")
-	}
-
-	idPath := entry.IDPath
-	if idPath == "" {
-		idPath = "id"
-	}
-	id, err = lookupJSONScalar(json.RawMessage(raw), idPath)
-	if err != nil || strings.TrimSpace(id) == "" {
-		return "", nil, fmt.Errorf("create_command output missing non-empty id at %q", idPath)
-	}
-	return id, json.RawMessage(raw), nil
-}
-
-// runFastPathUpdate executes a cached update_command template. When the
-// template references {{merged_json}} and read_command is available, it
-// refreshes live output first so unmanaged remote fields are preserved.
-func runFastPathUpdate(ctx context.Context, entry *protocol.FastPath, vars fastPathVars) (json.RawMessage, error) {
-	if templateUsesPlaceholder(entry.UpdateCommand, "merged_json") && len(entry.ReadCommand) > 0 {
-		if live, err := runFastPathRead(ctx, entry.ReadCommand, vars); err == nil {
-			vars.Output = live
-		}
-	}
-
-	raw, err := runFastPathCommandFor(ctx, entry.UpdateCommand, cmdKindUpdate, vars)
-	if err != nil {
-		return nil, fmt.Errorf("update_command failed: %w", err)
-	}
-	if protocol.IsJSONObject(raw) {
-		return json.RawMessage(raw), nil
-	}
-	if len(entry.ReadCommand) > 0 {
-		return runFastPathRead(ctx, entry.ReadCommand, vars)
-	}
-	return nil, errors.New("update_command stdout was not a JSON object and no read_command is cached")
-}
-
-// runFastPathDelete executes a cached delete_command template. If a cached
-// read_command is also available, it polls briefly to confirm absence and falls
-// back to the agent if the object still exists after polling.
-func runFastPathDelete(ctx context.Context, deleteTemplate, readTemplate []string, vars fastPathVars) error {
-	if _, err := runFastPathCommandFor(ctx, deleteTemplate, cmdKindReadOrDelete, vars); err != nil {
-		return fmt.Errorf("delete_command failed: %w", err)
-	}
-	if len(readTemplate) == 0 {
-		return nil
-	}
-
-	if _, err := runFastPathRead(ctx, readTemplate, vars); err != nil {
-		return nil
-	}
-	for _, delay := range fastPathDeletePollDelays {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(delay):
-		}
-		if _, err := runFastPathRead(ctx, readTemplate, vars); err != nil {
-			return nil
-		}
-	}
-	return errors.New("delete_command exited 0 but read_command still observed the resource")
-}
-
-// evaluateFastPathPlan checks whether a PlanResourceChange can be answered
-// deterministically from cached immutable_paths and known_keys.
-//
-// Returns (requiresReplace, handled). When handled is false, the caller must
-// fall back to the LLM agent.
-func evaluateFastPathPlan(entry *protocol.FastPath, hasPrior bool, priorPropsJSON, priorOutputJSON, planPropsJSON json.RawMessage) (requiresReplace bool, handled bool) {
-	if entry == nil || (len(entry.KnownKeys) == 0 && len(entry.ImmutablePaths) == 0) {
-		return false, false
-	}
-	if !protocol.IsJSONObject(planPropsJSON) {
-		return false, false
-	}
-
-	leafPaths := extractPropertyLeafPaths(planPropsJSON)
-	if len(leafPaths) == 0 {
-		return false, false
-	}
-	for _, lp := range leafPaths {
-		if !isPathCovered(lp, entry.KnownKeys) && !isPathCovered(lp, entry.ImmutablePaths) {
-			return false, false
-		}
-	}
-
-	if !hasPrior {
-		return false, true
-	}
-
-	for _, imm := range entry.ImmutablePaths {
-		if !validatePropertyPath(imm) {
-			continue
-		}
-		segs := []string(imm)[1:]
-		newVal, inPlan := lookupJSONValue(planPropsJSON, segs)
-		if !inPlan {
-			// Removing a key from properties relinquishes ownership; not a replacement.
-			continue
-		}
-		oldVal, inPrior := lookupJSONValue(priorPropsJSON, segs)
-		if !inPrior {
-			oldVal, inPrior = lookupJSONValue(priorOutputJSON, segs)
-		}
-		if !inPrior || !reflect.DeepEqual(oldVal, newVal) {
-			return true, true
-		}
-	}
-
-	return false, true
-}
-
-func extractPropertyLeafPaths(propsJSON json.RawMessage) []protocol.AttributePath {
-	var root any
-	dec := json.NewDecoder(bytes.NewReader(propsJSON))
-	dec.UseNumber()
-	if err := dec.Decode(&root); err != nil {
-		return nil
-	}
-	var out []protocol.AttributePath
-	walkJSONLeafPaths([]string{"properties"}, root, &out)
-	return out
-}
-
 func walkJSONLeafPaths(prefix []string, val any, out *[]protocol.AttributePath) {
 	obj, ok := val.(map[string]any)
 	if !ok || len(obj) == 0 {
@@ -1113,21 +710,6 @@ func walkJSONLeafPaths(prefix []string, val any, out *[]protocol.AttributePath) 
 	for k, v := range obj {
 		walkJSONLeafPaths(append(prefix, k), v, out)
 	}
-}
-
-// isPathCovered reports whether candidate matches any path in allowed either
-// exactly or as a descendant of an allowed prefix (for example, allowed
-// ["properties", "tags"] covers ["properties", "tags", "env"]).
-func isPathCovered(candidate protocol.AttributePath, allowed []protocol.AttributePath) bool {
-	for _, a := range allowed {
-		if len(a) < 2 || len(candidate) < len(a) {
-			continue
-		}
-		if slices.Equal(candidate[:len(a)], a) {
-			return true
-		}
-	}
-	return false
 }
 
 // queryLeavesReferenced reports whether every leaf key in queryJSON is
@@ -1167,70 +749,14 @@ func queryLeavesReferenced(template []string, queryJSON json.RawMessage) bool {
 	return true
 }
 
-// runFastPathAction executes a cached invoke_command template and returns any
-// trimmed stdout output on exit 0.
-func runFastPathAction(ctx context.Context, template []string, vars fastPathVars) (string, error) {
-	raw, err := runFastPathCommandFor(ctx, template, cmdKindActionInvoke, vars)
-	if err != nil {
-		return "", fmt.Errorf("invoke_command failed: %w", err)
-	}
-	return strings.TrimSpace(string(raw)), nil
-}
-
-// actionInputsReferenced reports whether a cached invoke_command honors
-// target_id (when configured) and every leaf key of parameters (either via
-// {{parameters_json}} or explicit {{parameters.<path>}} placeholders).
-func actionInputsReferenced(template []string, hasTargetID bool, paramsJSON json.RawMessage) bool {
-	if hasTargetID && !templateUsesPlaceholder(template, "target_id") {
-		return false
-	}
-	trimmed := bytes.TrimSpace(paramsJSON)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return true
-	}
-	if templateUsesPlaceholder(template, "parameters_json") {
-		return true
-	}
-	if !protocol.IsJSONObject(trimmed) {
-		return false
-	}
-	var root any
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	if err := dec.Decode(&root); err != nil {
-		return false
-	}
-	var leaves []protocol.AttributePath
-	walkJSONLeafPaths([]string{"parameters"}, root, &leaves)
-	if len(leaves) == 0 {
-		return true
-	}
-	for _, leaf := range leaves {
-		placeholder := "{{" + strings.Join(leaf, ".") + "}}"
-		found := false
-		for _, arg := range template[1:] {
-			if strings.Contains(arg, placeholder) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	return true
-}
-
 func buildFastPathVars(state *resourceModel, pctx protocol.ProviderContext) fastPathVars {
-	propsJSON, _ := dynamic.ToJSON(state.Properties)
 	outJSON, _ := dynamic.ToJSON(state.Output)
 	return fastPathVars{
-		ID:         state.ID.ValueString(),
-		ParentID:   state.ParentID.ValueString(),
-		Kind:       state.Kind.ValueString(),
-		Properties: propsJSON,
-		Output:     outJSON,
-		Settings:   pctx.Settings,
+		ID:       state.ID.ValueString(),
+		ParentID: state.ParentID.ValueString(),
+		Kind:     state.Kind.ValueString(),
+		Output:   outJSON,
+		Settings: pctx.Settings,
 	}
 }
 

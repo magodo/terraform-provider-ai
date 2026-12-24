@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/magodo/terraform-provider-ai/internal/protocol"
 )
@@ -75,6 +74,7 @@ func TestValidateCommandTemplate(t *testing.T) {
 		{"cat", "{{unknown.field}}"},
 		{"cli", "get", "{{id}}", "--body", "{{properties_json}}"},
 		{"cli", "get", "{{id}}", "--body", "{{patch_json}}"},
+		{"cli", "patch", "{{id}}", "--body", "{{merged_json}}"},
 	}
 	for _, cmd := range invalid {
 		if err := validateCommandTemplate(cmd); err == nil {
@@ -82,97 +82,6 @@ func TestValidateCommandTemplate(t *testing.T) {
 		}
 	}
 
-	// Create must use {{properties_json}} and never attribute-specific {{properties.*}}.
-	if err := validateCommandTemplateFor([]string{"cli", "post", "{{parent_id}}/items", "--body", "{{properties_json}}"}, cmdKindCreate); err != nil {
-		t.Fatalf("expected valid create command: %v", err)
-	}
-	for _, cmd := range [][]string{
-		{"cli", "create", "--static"},
-		{"cli", "create", "--name", "{{properties.name}}"},
-		{"cli", "put", "{{parent_id}}/{{properties.name}}", "--body", "{{properties_json}}"},
-		{"cli", "put", "{{parent_id}}/{{properties.name}}", "--body", "{{body_json}}"},
-		{"cli", "create", "--body", "{{patch_json}}"},
-		{"cli", "create", "--body", "{{merged_json}}"},
-	} {
-		if err := validateCommandTemplateFor(cmd, cmdKindCreate); err == nil {
-			t.Fatalf("expected invalid create command %v to be rejected", cmd)
-		}
-	}
-
-	// Update must use {{id}}/{{output.*}} and {{patch_json}}/{{merged_json}}/{{properties_json}}.
-	for _, cmd := range [][]string{
-		{"cli", "patch", "{{id}}", "--body", "{{patch_json}}"},
-		{"cli", "put", "{{id}}", "--body", "{{merged_json}}"},
-		{"cli", "patch", "{{output.self_link}}", "--body", "{{properties_json}}"},
-	} {
-		if err := validateCommandTemplateFor(cmd, cmdKindUpdate); err != nil {
-			t.Fatalf("expected valid update command %v, got error: %v", cmd, err)
-		}
-	}
-	for _, cmd := range [][]string{
-		{"cli", "patch", "--body", "{{patch_json}}"},
-		{"cli", "set-a", "{{id}}", "--a", "{{properties.a}}"},
-		{"cli", "patch", "{{id}}", "--name", "{{properties.name}}", "--body", "{{patch_json}}"},
-		{"cli", "patch", "{{id}}", "--body", "{{body_json}}"},
-	} {
-		if err := validateCommandTemplateFor(cmd, cmdKindUpdate); err == nil {
-			t.Fatalf("expected invalid update command %v to be rejected", cmd)
-		}
-	}
-}
-
-func TestPayloadPlaceholders(t *testing.T) {
-	vars := fastPathVars{
-		ID:              "/items/alpha",
-		ParentID:        "/items",
-		Properties:      json.RawMessage(`{"name":"alpha","location":"east","tags":{"env":"prod","team":"core"}}`),
-		PriorProperties: json.RawMessage(`{"name":"alpha","location":"east","tags":{"env":"dev"}}`),
-		Output:          json.RawMessage(`{"id":"/items/alpha","name":"alpha","location":"east","tags":{"env":"dev","unowned":"keep"},"extra":1}`),
-	}
-
-	// {{properties_json}} carries the full compacted properties object.
-	args, err := resolveFastPathArgsFor(
-		[]string{"cli", "post", "{{parent_id}}", "--body", "{{properties_json}}"},
-		cmdKindCreate,
-		vars,
-	)
-	if err != nil {
-		t.Fatalf("resolve properties_json failed: %v", err)
-	}
-	if args[1] != "/items" || args[3] != string(vars.Properties) {
-		t.Fatalf("unexpected properties_json args: %v", args)
-	}
-
-	// {{patch_json}} includes only changed/added keys.
-	patchArgs, err := resolveFastPathArgsFor(
-		[]string{"cli", "patch", "{{id}}", "--body", "{{patch_json}}"},
-		cmdKindUpdate,
-		vars,
-	)
-	if err != nil {
-		t.Fatalf("resolve patch_json failed: %v", err)
-	}
-	if patchArgs[3] != `{"tags":{"env":"prod","team":"core"}}` {
-		t.Fatalf("unexpected patch_json: %s", patchArgs[3])
-	}
-
-	// {{merged_json}} preserves unowned remote fields while overlaying planned properties.
-	mergedArgs, err := resolveFastPathArgsFor(
-		[]string{"cli", "put", "{{id}}", "--body", "{{merged_json}}"},
-		cmdKindUpdate,
-		vars,
-	)
-	if err != nil {
-		t.Fatalf("resolve merged_json failed: %v", err)
-	}
-	var merged map[string]any
-	if err := json.Unmarshal([]byte(mergedArgs[3]), &merged); err != nil {
-		t.Fatal(err)
-	}
-	tags := merged["tags"].(map[string]any)
-	if tags["env"] != "prod" || tags["team"] != "core" || tags["unowned"] != "keep" || merged["extra"].(float64) != 1 {
-		t.Fatalf("unexpected merged_json: %s", mergedArgs[3])
-	}
 }
 
 func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
@@ -186,26 +95,18 @@ func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
 	scopeDoc := resourceFastPathScope("local/doc", "use v1")
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
-		wg.Add(3)
+		wg.Add(2)
 		go func() {
 			defer wg.Done()
 			saveFastPathEntry(t.Context(), pctxA, scopeDoc, &protocol.FastPath{
 				ReadCommand: []string{"cat", "{{id}}"},
-				Notes:       "local json file",
-			}, nil)
+			})
 		}()
 		go func() {
 			defer wg.Done()
 			saveFastPathEntry(t.Context(), pctxA, scopeDoc, &protocol.FastPath{
-				DeleteCommand: []string{"rm", "{{id}}"},
-			}, nil)
-		}()
-		go func() {
-			defer wg.Done()
-			saveFastPathEntry(t.Context(), pctxA, scopeDoc, &protocol.FastPath{
-				ImmutablePaths: []protocol.AttributePath{{"properties", "name"}},
-				KnownKeys:      []protocol.AttributePath{{"properties", "name"}, {"properties", "tags"}, {"properties"}}, // root ["properties"] must be ignored
-			}, json.RawMessage(`{"name":"a","tags":{"env":"dev"}}`))
+				Notes: "local json file",
+			})
 		}()
 	}
 	wg.Wait()
@@ -237,19 +138,8 @@ func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
 	if !slices.Equal(got.ReadCommand, []string{"cat", "{{id}}"}) {
 		t.Fatalf("unexpected ReadCommand: %v", got.ReadCommand)
 	}
-	if !slices.Equal(got.DeleteCommand, []string{"rm", "{{id}}"}) {
-		t.Fatalf("unexpected DeleteCommand: %v", got.DeleteCommand)
-	}
 	if got.Notes != "local json file" {
 		t.Fatalf("unexpected Notes: %q", got.Notes)
-	}
-	if len(got.ImmutablePaths) != 1 || !slices.Equal(got.ImmutablePaths[0], protocol.AttributePath{"properties", "name"}) {
-		t.Fatalf("unexpected ImmutablePaths: %v", got.ImmutablePaths)
-	}
-	for _, k := range got.KnownKeys {
-		if len(k) < 2 {
-			t.Fatalf("overly broad path %v must not be cached", k)
-		}
 	}
 
 	// Cache miss for different provider context, kind, or prompt.
@@ -266,19 +156,18 @@ func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
 	// Saving under new prompt must overwrite the same resource.json (not create a 2nd file)
 	// and invalidate stale fields from v1.
 	saveFastPathEntry(t.Context(), pctxA, scopeDocV2, &protocol.FastPath{
-		ReadCommand: []string{"cat", "{{id}}"},
-		Notes:       "v2 notes",
-	}, nil)
+		Notes: "v2 notes",
+	})
 	_, _, cachePathV2, _ := fastPathFileLocation(pctxA, scopeDocV2)
 	if cachePathV2 != cachePath {
 		t.Fatalf("expected same cache file path, got %q vs %q", cachePathV2, cachePath)
 	}
 	gotV2, ok := loadFastPathEntry(pctxA, scopeDocV2)
-	if !ok || gotV2.Notes != "v2 notes" || len(gotV2.DeleteCommand) != 0 {
+	if !ok || gotV2.Notes != "v2 notes" || len(gotV2.ReadCommand) != 0 {
 		t.Fatalf("expected v1 fields invalidated on prompt change, got ok=%v entry=%+v", ok, gotV2)
 	}
-	// Restore v1 entry for the remaining read/delete assertions below.
-	saveFastPathEntry(t.Context(), pctxA, scopeDoc, got, nil)
+	// Restore v1 entry for the remaining read assertions below.
+	saveFastPathEntry(t.Context(), pctxA, scopeDoc, got)
 
 	// Verify placeholder resolution with parent_id, id, and settings.
 	resolved, err := resolveFastPathArgs(
@@ -310,24 +199,6 @@ func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
 		t.Fatalf("unexpected stdout JSON: %s", raw)
 	}
 
-	// Keep delete polling fast in unit tests.
-	origDelays := fastPathDeletePollDelays
-	fastPathDeletePollDelays = []time.Duration{5 * time.Millisecond}
-	defer func() { fastPathDeletePollDelays = origDelays }()
-
-	// No-op delete command must fail verification when read_command still sees the file.
-	if err := runFastPathDelete(t.Context(), []string{"true", "{{id}}"}, got.ReadCommand, fastPathVars{ID: doc}); err == nil {
-		t.Fatal("expected error when resource still exists after delete_command")
-	}
-
-	// Real delete command removes the file and passes read verification.
-	if err := runFastPathDelete(t.Context(), got.DeleteCommand, got.ReadCommand, fastPathVars{ID: doc}); err != nil {
-		t.Fatalf("runFastPathDelete failed: %v", err)
-	}
-	if _, err := os.Stat(doc); !os.IsNotExist(err) {
-		t.Fatalf("expected file to be deleted, stat err=%v", err)
-	}
-
 	// Disabling cache via env var.
 	t.Setenv(fastPathCacheEnv, "off")
 	if _, ok := loadFastPathEntry(pctxA, scopeDoc); ok {
@@ -335,65 +206,38 @@ func TestFastPathCacheMergeConcurrentAndRun(t *testing.T) {
 	}
 }
 
-func TestEvaluateFastPathPlan(t *testing.T) {
-	entry := &protocol.FastPath{
-		ImmutablePaths: []protocol.AttributePath{
-			{"properties", "name"},
-			{"properties", "location"},
-		},
-		KnownKeys: []protocol.AttributePath{
-			{"properties", "name"},
-			{"properties", "location"},
-			{"properties", "tags"},
-		},
+// Cache files written before writes stopped being cached may still contain
+// write commands and plan metadata. They must load as read_command and notes.
+func TestFastPathCacheIgnoresLegacyWriteFields(t *testing.T) {
+	t.Setenv(fastPathCacheEnv, t.TempDir())
+	pctx := protocol.ProviderContext{}
+	scope := resourceFastPathScope("demo/item", "")
+	dir, fileBase, cachePath, ok := fastPathFileLocation(pctx, scope)
+	if !ok {
+		t.Fatal("expected cache file location")
 	}
-
-	priorProps := json.RawMessage(`{"name":"rg-1","location":"eastus","tags":{"env":"dev"}}`)
-	priorOutput := json.RawMessage(`{"name":"rg-1","location":"eastus","tags":{"env":"dev"}}`)
-
-	t.Run("create with known keys handled without replace", func(t *testing.T) {
-		rep, handled := evaluateFastPathPlan(entry, false, nil, nil, priorProps)
-		if !handled || rep {
-			t.Fatalf("got rep=%v handled=%v, want false/true", rep, handled)
-		}
-	})
-
-	t.Run("mutable tag edit and new tag key handled without replace", func(t *testing.T) {
-		planProps := json.RawMessage(`{"name":"rg-1","location":"eastus","tags":{"env":"prod","owner":"alice"}}`)
-		rep, handled := evaluateFastPathPlan(entry, true, priorProps, priorOutput, planProps)
-		if !handled || rep {
-			t.Fatalf("got rep=%v handled=%v, want false/true", rep, handled)
-		}
-	})
-
-	t.Run("immutable field change forces replace", func(t *testing.T) {
-		planProps := json.RawMessage(`{"name":"rg-2","location":"eastus","tags":{"env":"dev"}}`)
-		rep, handled := evaluateFastPathPlan(entry, true, priorProps, priorOutput, planProps)
-		if !handled || !rep {
-			t.Fatalf("got rep=%v handled=%v, want true/true", rep, handled)
-		}
-	})
-
-	t.Run("removing immutable key relinquishes ownership without replace", func(t *testing.T) {
-		planProps := json.RawMessage(`{"name":"rg-1","tags":{"env":"prod"}}`)
-		rep, handled := evaluateFastPathPlan(entry, true, priorProps, priorOutput, planProps)
-		if !handled || rep {
-			t.Fatalf("got rep=%v handled=%v, want false/true", rep, handled)
-		}
-	})
-
-	t.Run("unseen key falls back to LLM", func(t *testing.T) {
-		planProps := json.RawMessage(`{"name":"rg-1","location":"eastus","invalid":true}`)
-		_, handled := evaluateFastPathPlan(entry, true, priorProps, priorOutput, planProps)
-		if handled {
-			t.Fatal("expected unseen key to fall back to agent")
-		}
-	})
-
-	t.Run("empty entry falls back to LLM", func(t *testing.T) {
-		_, handled := evaluateFastPathPlan(&protocol.FastPath{ReadCommand: []string{"cat", "{{id}}"}}, true, priorProps, priorOutput, priorProps)
-		if handled {
-			t.Fatal("expected entry without plan metadata to fall back to agent")
-		}
-	})
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"kind":"demo/item","scope":"` + fileBase + `",
+		"read_command":["cli","get","{{id}}"],
+		"create_command":["cli","put","/items/item-1","--body","{{properties_json}}"],
+		"update_command":["cli","patch","{{id}}","--body","{{patch_json}}"],
+		"delete_command":["cli","delete","{{id}}"],
+		"invoke_command":["cli","run"],
+		"id_path":"id",
+		"immutable_paths":[["properties","name"]],
+		"known_keys":[["properties","name"]],
+		"notes":"PUT by name"}`
+	if err := os.WriteFile(cachePath, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := loadFastPathEntry(pctx, scope)
+	if !ok {
+		t.Fatal("expected the legacy cache entry to load")
+	}
+	want := protocol.FastPath{ReadCommand: []string{"cli", "get", "{{id}}"}, Notes: "PUT by name"}
+	if !slices.Equal(got.ReadCommand, want.ReadCommand) || got.IDPath != "" || got.Notes != want.Notes {
+		t.Fatalf("got %+v, want %+v", *got, want)
+	}
 }

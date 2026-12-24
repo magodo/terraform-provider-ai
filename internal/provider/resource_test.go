@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -311,38 +310,5 @@ func TestParseImportResourceState(t *testing.T) {
 	// Conflicting parent_id rejected.
 	if _, err := parseImportResourceState([]byte(`{"id":"obj/1","kind":"demo/doc","parent_id":"parent/2","output":{"name":"a"}}`), "", "demo/doc", "parent/1"); err == nil {
 		t.Fatal("expected error on parent_id mismatch")
-	}
-}
-
-func TestFastPathPlanSuppressedByFlexibleProperties(t *testing.T) {
-	t.Setenv(fastPathCacheEnv, t.TempDir())
-	ctx := t.Context()
-	r := &aiResource{cfg: &providerConfig{model: providerModel{Agent: types.ObjectValueMust(nil, nil), FastPath: types.BoolValue(true)}}}
-	pctx, err := r.cfg.buildPromptContext()
-	if err != nil {
-		t.Fatal(err)
-	}
-	saveFastPathEntry(ctx, pctx, resourceFastPathScope("item", ""), &protocol.FastPath{
-		ImmutablePaths: []protocol.AttributePath{{"properties", "location"}},
-	}, json.RawMessage(`{"location":"eastern us"}`))
-
-	props := func(raw string) types.Dynamic {
-		v, err := dynamic.FromJSONImplied([]byte(raw))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return v
-	}
-	prior := resourceModel{Kind: types.StringValue("item"), Properties: props(`{"location":"eastern us"}`), Output: props(`{"location":"eastus"}`)}
-	plan := resourceModel{Kind: types.StringValue("item"), Properties: props(`{"location":"East US"}`)}
-
-	// Strict mode compares values byte-for-byte and plans a replacement locally.
-	if replace, handled := r.tryFastPathPlan(ctx, true, &prior, &plan); !handled || !replace {
-		t.Fatalf("expected a local replacement in strict mode, got replace=%v handled=%v", replace, handled)
-	}
-	// Flexible mode must leave the semantic comparison to the agent.
-	plan.FlexibleProperties = types.BoolValue(true)
-	if _, handled := r.tryFastPathPlan(ctx, true, &prior, &plan); handled {
-		t.Fatal("expected the fast-path plan to be suppressed with flexible_properties")
 	}
 }

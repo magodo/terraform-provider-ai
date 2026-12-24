@@ -111,7 +111,7 @@ func (b *accBackend) MutateOutOfBand(id string, patch map[string]any) {
 	if !ok {
 		return
 	}
-	merged := deepMergeObjects(obj, patch)
+	merged := mockDeepMerge(obj, patch)
 	rev := intFromAny(merged["revision"]) + 1
 	merged["revision"] = float64(rev)
 	merged["etag"] = fmt.Sprintf("etag-%d", rev)
@@ -344,7 +344,7 @@ func (b *accBackend) serveHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			merged := deepMergeObjects(existing, patch)
+			merged := mockDeepMerge(existing, patch)
 			merged["id"] = id
 			merged["parentId"] = "/scopes/" + scope
 			merged["kind"] = kind

@@ -77,7 +77,7 @@ func aiActionSchema() actionschema.Schema {
 			},
 			"fast_path": actionschema.BoolAttribute{
 				Optional:            true,
-				MarkdownDescription: "Enable or disable deterministic fast-path caching (`invoke_command`) for this action (overrides provider `fast_path`; defaults to `false`).",
+				MarkdownDescription: "Enable or disable caching of notes learned for this action, which speed up later invocations (overrides provider `fast_path`; defaults to `false`). Actions always run through the agent.",
 			},
 			"timeouts": actionTimeoutsAttribute(),
 		},
@@ -191,19 +191,6 @@ func (a *aiAction) Invoke(ctx context.Context, req action.InvokeRequest, resp *a
 	}
 
 	fpEnabled := a.cfg.fastPathEnabled(cfg.FastPath)
-	var fallbackErr string
-	if fpEnabled {
-		if msg, fb, handled := a.tryFastPathInvoke(ctx, &cfg); handled {
-			if msg != "" {
-				sendActionProgress(resp, msg)
-			} else {
-				sendActionProgress(resp, fmt.Sprintf("Action %q completed via fast path.", actionName))
-			}
-			return
-		} else {
-			fallbackErr = fb
-		}
-	}
 
 	sendActionProgress(resp, fmt.Sprintf("Invoking action %q...", actionName))
 
@@ -227,7 +214,6 @@ func (a *aiAction) Invoke(ctx context.Context, req action.InvokeRequest, resp *a
 		nonEmptyUnknowns(map[string][]string{"config": cfgUnknown}),
 		scope,
 		fpEnabled,
-		fallbackErr,
 		&agentResp,
 		&resp.Diagnostics,
 	)
@@ -254,7 +240,7 @@ func (a *aiAction) Invoke(ctx context.Context, req action.InvokeRequest, resp *a
 	}
 
 	if fpEnabled {
-		a.cacheFastPath(ctx, scope, agentResp.FastPath, paramsJSON)
+		a.cacheFastPath(ctx, scope, agentResp.FastPath)
 	}
 }
 
@@ -285,61 +271,9 @@ func actionFastPathScope(cfg *actionModel, paramsJSON json.RawMessage) fastPathS
 	}
 }
 
-func (a *aiAction) tryFastPathInvoke(ctx context.Context, cfg *actionModel) (message string, fallbackErr string, handled bool) {
-	if a.cfg == nil || !a.cfg.fastPathEnabled(cfg.FastPath) {
-		return "", "", false
-	}
-	pctx, err := a.cfg.buildPromptContext()
-	if err != nil {
-		return "", "", false
-	}
-
-	paramsJSON, _ := dynamic.ToJSON(cfg.Parameters)
-	scope := actionFastPathScope(cfg, paramsJSON)
-	entry, ok := loadFastPathEntry(pctx, scope)
-	if !ok || len(entry.InvokeCommand) == 0 {
-		return "", "", false
-	}
-	if !actionInputsReferenced(entry.InvokeCommand, scope.HasTargetID, paramsJSON) {
-		tflog.Debug(ctx, "Skipping action fast-path invoke_command because not all configured inputs are referenced", map[string]any{
-			"action":  scope.Action,
-			"kind":    scope.Kind,
-			"command": entry.InvokeCommand,
-		})
-		return "", "", false
-	}
-
-	vars := fastPathVars{
-		Action:     scope.Action,
-		TargetID:   strings.TrimSpace(cfg.TargetID.ValueString()),
-		Kind:       scope.Kind,
-		Parameters: paramsJSON,
-		Settings:   pctx.Settings,
-	}
-
-	start := time.Now()
-	out, err := runFastPathAction(ctx, entry.InvokeCommand, vars)
-	if err != nil {
-		tflog.Debug(ctx, "Fast-path InvokeAction fallback to agent", map[string]any{
-			"action":      scope.Action,
-			"kind":        scope.Kind,
-			"command":     entry.InvokeCommand,
-			"duration_ms": time.Since(start).Milliseconds(),
-			"reason":      err.Error(),
-		})
-		return "", fmt.Sprintf("cached invoke_command %v failed: %s", entry.InvokeCommand, err.Error()), false
-	}
-
-	tflog.Debug(ctx, "Fast-path InvokeAction succeeded", map[string]any{
-		"action":      scope.Action,
-		"kind":        scope.Kind,
-		"command":     entry.InvokeCommand,
-		"duration_ms": time.Since(start).Milliseconds(),
-	})
-	return out, "", true
-}
-
-func (a *aiAction) cacheFastPath(ctx context.Context, scope fastPathScope, fp *protocol.FastPath, paramsJSON json.RawMessage) {
+// cacheFastPath saves the learned notes of an action. Actions are never
+// executed from the cache.
+func (a *aiAction) cacheFastPath(ctx context.Context, scope fastPathScope, fp *protocol.FastPath) {
 	if a.cfg == nil || fp == nil || scope.Action == "" {
 		return
 	}
@@ -347,12 +281,7 @@ func (a *aiAction) cacheFastPath(ctx context.Context, scope fastPathScope, fp *p
 	if err != nil {
 		return
 	}
-	if len(fp.InvokeCommand) > 0 && !actionInputsReferenced(fp.InvokeCommand, scope.HasTargetID, paramsJSON) {
-		cp := *fp
-		cp.InvokeCommand = nil
-		fp = &cp
-	}
-	saveFastPathEntry(ctx, pctx, scope, fp, nil)
+	saveFastPathEntry(ctx, pctx, scope, fp)
 }
 
 func (a *aiAction) invokeRPC(
@@ -361,7 +290,6 @@ func (a *aiAction) invokeRPC(
 	unknownPaths map[string][]string,
 	scope fastPathScope,
 	fpEnabled bool,
-	fallbackErr string,
 	out *protocol.InvokeActionResponse,
 	diags *diag.Diagnostics,
 ) {
@@ -384,12 +312,8 @@ func (a *aiAction) invokeRPC(
 
 	var fpCtx *protocol.FastPathContext
 	if fpEnabled && scope.Action != "" {
-		cached, hasCached := loadFastPathEntry(pctx, scope)
-		if hasCached || fallbackErr != "" {
-			fpCtx = &protocol.FastPathContext{
-				Cached:        cached,
-				FallbackError: fallbackErr,
-			}
+		if cached, hasCached := loadFastPathEntry(pctx, scope); hasCached {
+			fpCtx = &protocol.FastPathContext{Cached: cached}
 		}
 	}
 

@@ -29,7 +29,7 @@ See the [Terraform Registry documentation](https://registry.terraform.io/provide
 - **Partial ownership:** Tracks managed keys in `properties` via private state. Unmanaged remote fields stay visible in `output` without causing drift, and removing a key relinquishes ownership without resetting the remote value.
 - **Strict or flexible properties:** Exact-key projection from `output` by default (`flexible_properties = false`), or opt-in agent-mapped shapes (`flexible_properties = true`).
 - **Import by ID or Resource Identity:** Supports `terraform import` and `import` blocks using a deterministic `id` or Terraform 1.12+ `identity` (`id`, `kind`, `parent_id`, and `key=value` `attributes`), with zero-write adoption when configured properties already match.
-- **Optional fast-path caching (`fast_path = true`):** Caches learned shell-free commands and immutability metadata so repeated runs execute deterministically without LLM calls, falling back to the agent on errors or unseen keys.
+- **Optional fast-path caching (`fast_path = true`):** Caches learned shell-free read commands so refreshes run deterministically without LLM calls, falling back to the agent on errors. Plans, writes, and actions always go through the agent, reusing learned notes to skip discovery.
 - **Observability & timeouts:** Streams agent stderr via `tflog` and enforces per-operation timeouts across the agent process tree.
 
 ## Security

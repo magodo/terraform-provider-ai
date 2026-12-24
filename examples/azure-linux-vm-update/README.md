@@ -2,7 +2,7 @@
 
 Change one field at a time and see whether the agent discovers the Azure operations required to reach the new state. The reference is AzureRM's [Linux VM update implementation](https://github.com/hashicorp/terraform-provider-azurerm/blob/main/internal/services/compute/resources/linux_virtual_machine/r_update.go), **not** a script supplied to the agent.
 
-The only provider is `magodo/ai`. Six `ai_resource` instances manage the resource group, VNet, subnet, two private NICs, and VM. Both NICs exist from the start so attaching one later tests a VM update, not NIC creation. The VM has no actions, provisioners, or separate disk resources. Fast path is off to exercise the agent on every change.
+The only provider is `magodo/ai`. Six `ai_resource` instances manage the resource group, VNet, subnet, two private NICs, and VM. Both NICs exist from the start so attaching one later tests a VM update, not NIC creation. The VM has no actions, provisioners, or separate disk resources. Fast path is on for the supporting resources, which only caches their read commands, but off for the VM: a deallocated VM omits OS disk fields such as `diskSizeGB` from its GET, which the agent reads from the disk resource instead.
 
 All six resources use strict properties.
 

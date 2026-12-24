@@ -29,7 +29,7 @@ variable "agent_args" {
 }
 
 variable "fast_path" {
-  description = "Enable deterministic fast-path caching for ai_resource operations."
+  description = "Enable fast-path caching: cached reads for ai_resource, and learned notes for every operation."
   type        = bool
   default     = true
 }

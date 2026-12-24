@@ -116,8 +116,8 @@ func TestBuildPromptFastPathToggle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(actionPrompt), "RPC: InvokeAction") || !strings.Contains(string(actionPrompt), "invoke_command") {
-		t.Fatalf("expected InvokeAction + invoke_command instructions, got:\n%s", actionPrompt)
+	if !strings.Contains(string(actionPrompt), "RPC: InvokeAction") || !strings.Contains(string(actionPrompt), `{"notes": "..."}`) || strings.Contains(string(actionPrompt), "invoke_command") {
+		t.Fatalf("expected InvokeAction instructions asking only for fast_path notes, got:\n%s", actionPrompt)
 	}
 }
 

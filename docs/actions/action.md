@@ -50,7 +50,7 @@ action "ai_action" "verify" {
 
 ### Optional
 
-- `fast_path` (Boolean) Enable or disable deterministic fast-path caching (`invoke_command`) for this action (overrides provider `fast_path`; defaults to `false`).
+- `fast_path` (Boolean) Enable or disable caching of notes learned for this action, which speed up later invocations (overrides provider `fast_path`; defaults to `false`). Actions always run through the agent.
 - `kind` (String) Optional platform-qualified object or service type (for example: Microsoft.Compute/virtualMachines, caddy/server).
 - `parameters` (Dynamic) Optional input parameters or payload for the action.
 - `prompt` (String) Optional per-action prompt passed to the agent in addition to provider prompt.

@@ -19,7 +19,7 @@ A plain AI agent can easily create these resources once, but struggles on day-2 
 2. **Previewable, Two-Phase Diffs (`plan` before `apply`):** Full blast radius (`+ create`, `~ update`, `-/+ replace`) is computed and reviewed *before* mutating anything.
 3. **Surgical Co-Ownership & Drift Healing:** Unmanaged objects (and unmanaged fields) created by humans in the UI are left untouched, while drift on managed resources/fields is precisely detected and repaired.
 4. **Hybrid DAG with Official Providers:** `ai_resource` plugs directly into the same Terraform dependency graph as official providers, consuming `docker_container.app[k].name` and `ai_resource.dns[k].properties.domain` seamlessly.
-5. **`for_each` Scale + Fast-Path Caching:** Once `ai_resource` learns a `kind`, plans and deletes — and refreshes, where the API can read a single object (Caddy) — run deterministically in ~0.2s with **0 LLM calls**. Everything else falls back to the agent: unexpected failures, unseen fields, and operations the API cannot express as one command that prints the object (AdGuard refreshes, and creates on both platforms, whose APIs return empty bodies).
+5. **`for_each` Scale + Fast-Path Caching:** Once `ai_resource` learns a `kind`, refreshes run deterministically in ~0.2s with **0 LLM calls** where the API can read a single object (Caddy). Plans with changes, creates, updates, and deletes always go through the agent, which reuses learned notes to skip API discovery. AdGuard refreshes also fall back to the agent, as its API cannot read a single rewrite.
 
 ## Architecture
 
@@ -137,7 +137,7 @@ terraform apply -var='apps=["payments","auth","billing"]'
 ```
 
 - `search`'s Caddy route, AdGuard DNS rewrite, and Docker container are cleanly destroyed in reverse dependency order.
-- `billing` is onboarded across all 3 platforms: its plan is answered from the learned fast-path cache, while the creates themselves still go through the agent (reusing cached notes to skip API discovery).
+- `billing` is onboarded across all 3 platforms: its plan and creates go through the agent, reusing cached notes to skip API discovery.
 - `notes.home.internal` remains untouched.
 
 Verify `billing` works immediately:
